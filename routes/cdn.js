@@ -2,6 +2,7 @@ const libExpress = require("express");
 const { requestService, logger } = require("sahas_utils");
 const requires_authority = require("../middlewares/requires_authority");
 const { AUTHORITIES } = require("../constants");
+const { assertCdnCleanupAllowed, CleanupBlockedError } = require("../db/media_cleanup");
 
 const router = libExpress.Router();
 
@@ -33,9 +34,14 @@ router.get("/info", requires_authority(AUTHORITIES.USE_ADMIN_CORNER), async (req
 
 router.post("/cleanup", requires_authority(AUTHORITIES.USE_ADMIN_CORNER), async (req, res) => {
     try {
+        assertCdnCleanupAllowed();
         const { body, status } = await callMedia({ requestPath: "buckets/cleanup", requestMethod: "POST" });
         return res.status(status || 200).json(body);
     } catch (error) {
+        if (error instanceof CleanupBlockedError || error?.name === "CleanupBlockedError") {
+            logger.error(`cdn/cleanup blocked: ${error.message}`);
+            return res.status(error.statusCode || 403).json({ error: error.message });
+        }
         logger.error(`cdn/cleanup: ${error}`);
         return res.status(502).json({ error: error?.message || "Failed to trigger CDN cleanup" });
     }

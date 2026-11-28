@@ -1,6 +1,30 @@
 const { executeSQLQueryRaw } = require("../libs/db");
 const { logger } = require("sahas_utils");
 
+class CleanupBlockedError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "CleanupBlockedError";
+        this.statusCode = 403;
+    }
+}
+
+/**
+ * CDN cleanup SQL is allowed only when ALLOW_CDN_CLEANUP=true.
+ * Default / unset / any other value → refuse (safe for dev/staging).
+ */
+function assertCdnCleanupAllowed() {
+    const allowed = String(process.env.ALLOW_CDN_CLEANUP || "")
+        .trim()
+        .toLowerCase();
+
+    if (allowed !== "true") {
+        throw new CleanupBlockedError(
+            'Cleanup refused: set ALLOW_CDN_CLEANUP=true to enable CDN cleanup on this environment',
+        );
+    }
+}
+
 /**
  * Columns that store full CDN URLs.
  * Excludes CHAPTER_MEDIA.external_url and CONTENT_PUBLISH_RUNS (by design).
@@ -65,6 +89,8 @@ const CDN_URL_SELECTS = [
 ];
 
 async function getAllReferencedCdnUrls() {
+    assertCdnCleanupAllowed();
+
     const sql = CDN_URL_SELECTS.join(" UNION ALL ");
     try {
         const rows = await executeSQLQueryRaw(sql);
@@ -87,4 +113,4 @@ async function buildMediaCleanupDecisions(filenames) {
     });
 }
 
-module.exports = { buildMediaCleanupDecisions };
+module.exports = { buildMediaCleanupDecisions, assertCdnCleanupAllowed, CleanupBlockedError };

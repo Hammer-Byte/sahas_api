@@ -61,6 +61,17 @@ const routers = {
         router: require("./routes/media"),
     },
 
+    // Unauthenticated — called by CDN bucket_optimizer.sh (internal)
+    "/media-cleanup": {
+        middlewares: [],
+        router: require("./routes/media_cleanup"),
+    },
+
+    "/cdn": {
+        middlewares: [requiresDeviceFingerPrint, parseAuthenticationToken, parseUserDevice, logRequest],
+        router: require("./routes/cdn"),
+    },
+
     "/filters": { middlewares: [requiresDeviceFingerPrint, parseAuthenticationToken, parseUserDevice, logRequest], router: require("./routes/filters") },
 
     "/users": { middlewares: [requiresDeviceFingerPrint, parseAuthenticationToken, parseUserDevice, logRequest], router: require("./routes/users") },

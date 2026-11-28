@@ -22,7 +22,7 @@ function callMedia({ requestPath, requestMethod = "GET" }) {
     });
 }
 
-router.get("/info", requires_authority(AUTHORITIES.USE_ADMIN_CORNER), async (req, res) => {
+router.get("/info", requires_authority(AUTHORITIES.USE_DEVELOPER_CORNER), async (req, res) => {
     try {
         const { body, status } = await callMedia({ requestPath: "buckets/info", requestMethod: "GET" });
         return res.status(status || 200).json(body);
@@ -32,7 +32,7 @@ router.get("/info", requires_authority(AUTHORITIES.USE_ADMIN_CORNER), async (req
     }
 });
 
-router.post("/cleanup", requires_authority(AUTHORITIES.USE_ADMIN_CORNER), async (req, res) => {
+router.post("/cleanup", requires_authority(AUTHORITIES.USE_DEVELOPER_CORNER), async (req, res) => {
     try {
         assertCdnCleanupAllowed();
         const { body, status } = await callMedia({ requestPath: "buckets/cleanup", requestMethod: "POST" });

@@ -1773,26 +1773,6 @@ async function generateDBTables() {
     ];
 
     await Promise.all(createUserTableQuery.map((query) => executeSQLQueryRaw(query)));
-
-    await ensureEnrollmentTransactionGatewayTxnIdColumn();
-    await backfillUserActivityTimesToIst();
-}
-
-async function ensureEnrollmentTransactionGatewayTxnIdColumn() {
-    try {
-        await executeSQLQueryRaw(`ALTER TABLE ENROLLMENT_TRANSACTIONS ADD COLUMN gateway_txn_id VARCHAR(64) NULL`);
-    } catch (error) {
-        if (!String(error?.message || error).includes("Duplicate column")) {
-            logger.error(`ensureEnrollmentTransactionGatewayTxnIdColumn add column: ${error}`);
-        }
-    }
-    try {
-        await executeSQLQueryRaw(`ALTER TABLE ENROLLMENT_TRANSACTIONS ADD UNIQUE KEY unique_gateway_txn_id (gateway_txn_id)`);
-    } catch (error) {
-        if (!String(error?.message || error).includes("Duplicate")) {
-            logger.error(`ensureEnrollmentTransactionGatewayTxnIdColumn add unique: ${error}`);
-        }
-    }
 }
 
 // Utility function to execute SQL queries using promises
@@ -1892,32 +1872,6 @@ function withTransaction(work) {
             });
         });
     });
-}
-
-async function backfillUserActivityTimesToIst() {
-    try {
-        const existing = await executeSQLQueryParameterized(`SELECT config_value FROM CONFIGS WHERE config_key = ?`, [
-            "user_activities_ist_backfill",
-        ]);
-        if (existing?.length) return;
-
-        const offsetRows = await executeSQLQueryRaw(`SELECT TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) AS offset_minutes`);
-        const offsetMinutes = Number(offsetRows?.[0]?.offset_minutes);
-        const shiftMinutes = 330 - offsetMinutes;
-        if (Number.isFinite(offsetMinutes) && shiftMinutes !== 0) {
-            await executeSQLQueryRaw(
-                `UPDATE USER_ACTIVITIES SET created_on = DATE_ADD(created_on, INTERVAL ${Math.trunc(shiftMinutes)} MINUTE)`,
-            );
-            logger.info(`Shifted USER_ACTIVITIES created_on by ${Math.trunc(shiftMinutes)} minutes onto IST`);
-        }
-
-        await executeSQLQueryParameterized(`INSERT INTO CONFIGS (config_key, config_value) VALUES (?, ?)`, [
-            "user_activities_ist_backfill",
-            "1",
-        ]);
-    } catch (error) {
-        logger.error(`backfillUserActivityTimesToIst: ${error}`);
-    }
 }
 
 // Export the pool to use in other files

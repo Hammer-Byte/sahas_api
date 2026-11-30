@@ -320,6 +320,9 @@ function registerBatchTestRoutes(router) {
             start_time,
             end_time,
             comment: typeof req.body.comment === "string" ? req.body.comment.trim() || null : null,
+            paper_style_url: typeof req.body.paper_style_url === "string" ? req.body.paper_style_url.trim() || null : null,
+            paper_style_description: typeof req.body.paper_style_description === "string" ? req.body.paper_style_description.trim() || null : null,
+            imp_topics_url: typeof req.body.imp_topics_url === "string" ? req.body.imp_topics_url.trim() || null : null,
             created_by: req.user?.id,
         });
 
@@ -402,6 +405,9 @@ function registerBatchTestRoutes(router) {
             start_time,
             end_time,
             comment: typeof req.body.comment === "string" ? req.body.comment.trim() || null : null,
+            paper_style_url: typeof req.body.paper_style_url === "string" ? req.body.paper_style_url.trim() || null : null,
+            paper_style_description: typeof req.body.paper_style_description === "string" ? req.body.paper_style_description.trim() || null : null,
+            imp_topics_url: typeof req.body.imp_topics_url === "string" ? req.body.imp_topics_url.trim() || null : null,
         });
 
         await recalculateBatchTestResultStatuses({

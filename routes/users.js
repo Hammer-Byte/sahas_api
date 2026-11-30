@@ -43,7 +43,7 @@ const { recordActivity } = require("../libs/activities");
 const { getUserActivitiesByUserIdBetween } = require("../db/user_activities");
 const requires_authority = require("../middlewares/requires_authority");
 const { AUTHORITIES } = require("../constants");
-const { addUserHistory, getUserHistoryById, updateUserHistoryById, upsertUserEnrollmentHistory } = require("../db/user_history");
+const { addUserHistory, getUserHistoryById, upsertUserHistory, upsertUserEnrollmentHistory } = require("../db/user_history");
 const {
     getCareerInterestByUserId,
     upsertCareerInterestByUserId,
@@ -632,7 +632,9 @@ router.put("/", requires_authority(AUTHORITIES.UPDATE_USER), async (req, res) =>
             branch_id: req.body.branch_id,
             stream_selection_test_allowed: req.body.stream_selection_test_allowed,
         });
-        await updateUserHistoryById({ id: validatedRequestBody.id, ...validatedRequestBody?.history });
+        if (validatedRequestBody.history) {
+            await upsertUserHistory({ user_id: validatedRequestBody.id, ...validatedRequestBody.history });
+        }
 
         if (req.body.stream_selection_test_allowed === true || req.body.stream_selection_test_allowed === 1) {
             const { createNotification } = require("../libs/notifications");

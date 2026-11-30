@@ -979,7 +979,7 @@ async function generateDBTables() {
         `CREATE TABLE IF NOT EXISTS GLOBAL_NOTES (
             id INT AUTO_INCREMENT PRIMARY KEY,
             user_id INT NOT NULL,
-            note VARCHAR(256) NOT NULL,
+            note TEXT NOT NULL,
             type VARCHAR(255) DEFAULT NULL,
             attachment VARCHAR(512) DEFAULT NULL,
             created_by INT NOT NULL,
@@ -999,7 +999,7 @@ async function generateDBTables() {
         `CREATE TABLE IF NOT EXISTS COUNSELING_NOTES (
             id INT AUTO_INCREMENT PRIMARY KEY,
             user_id INT NOT NULL,
-            note VARCHAR(256) NOT NULL,
+            note TEXT NOT NULL,
             type VARCHAR(255) DEFAULT NULL,
             attachment VARCHAR(512) DEFAULT NULL,
             created_by INT NOT NULL,
@@ -1273,7 +1273,7 @@ async function generateDBTables() {
         `CREATE TABLE IF NOT EXISTS BATCH_GLOBAL_NOTE_HISTORY (
             id INT AUTO_INCREMENT PRIMARY KEY,
             batch_id INT NOT NULL,
-            note VARCHAR(256) NOT NULL,
+            note TEXT NOT NULL,
             type VARCHAR(255) DEFAULT NULL,
             attachment VARCHAR(512) DEFAULT NULL,
             created_by INT NULL,
@@ -1299,6 +1299,9 @@ async function generateDBTables() {
             start_time TIME NULL,
             end_time TIME NULL,
             comment VARCHAR(1024) NULL,
+            paper_style_url VARCHAR(512) NULL,
+            paper_style_description TEXT NULL,
+            imp_topics_url VARCHAR(512) NULL,
             created_by INT NULL,
             created_on DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

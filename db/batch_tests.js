@@ -63,11 +63,27 @@ function addBatchTest({
     start_time = null,
     end_time = null,
     comment = null,
+    paper_style_url = null,
+    paper_style_description = null,
+    imp_topics_url = null,
     created_by = null,
 }) {
     return executeSQLQueryParameterized(
-        `INSERT INTO BATCH_TESTS (batch_id, subject_id, test_date, total_marks, passing_marks, start_time, end_time, comment, created_by) VALUES (?,?,?,?,?,?,?,?,?)`,
-        [batch_id, subject_id, test_date, total_marks, passing_marks, start_time, end_time, comment, created_by],
+        `INSERT INTO BATCH_TESTS (batch_id, subject_id, test_date, total_marks, passing_marks, start_time, end_time, comment, paper_style_url, paper_style_description, imp_topics_url, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+            batch_id,
+            subject_id,
+            test_date,
+            total_marks,
+            passing_marks,
+            start_time,
+            end_time,
+            comment,
+            paper_style_url,
+            paper_style_description,
+            imp_topics_url,
+            created_by,
+        ],
     )
         .then((result) => result.insertId)
         .catch((error) => logger.error(`addBatchTest: ${error}`));
@@ -82,10 +98,13 @@ function updateBatchTestById({
     start_time = null,
     end_time = null,
     comment = null,
+    paper_style_url = null,
+    paper_style_description = null,
+    imp_topics_url = null,
 }) {
     return executeSQLQueryParameterized(
-        "UPDATE BATCH_TESTS SET subject_id=?, test_date=?, total_marks=?, passing_marks=?, start_time=?, end_time=?, comment=? WHERE id=?",
-        [subject_id, test_date, total_marks, passing_marks, start_time, end_time, comment, id],
+        "UPDATE BATCH_TESTS SET subject_id=?, test_date=?, total_marks=?, passing_marks=?, start_time=?, end_time=?, comment=?, paper_style_url=?, paper_style_description=?, imp_topics_url=? WHERE id=?",
+        [subject_id, test_date, total_marks, passing_marks, start_time, end_time, comment, paper_style_url, paper_style_description, imp_topics_url, id],
     ).catch((error) => logger.error(`updateBatchTestById: ${error}`));
 }
 

@@ -1352,6 +1352,35 @@ async function generateDBTables() {
             UNIQUE KEY unique_batch_test_paper_type (test_id, paper_type),
             INDEX idx_batch_test_papers_test (test_id)
         )`,
+        `CREATE TABLE IF NOT EXISTS BATCH_TEST_STUDENT_SUPPLEMENTS (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            test_id INT NOT NULL,
+            user_id INT NOT NULL,
+            file_url VARCHAR(512) NOT NULL,
+            uploaded_by INT NULL,
+            uploaded_on DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY unique_batch_test_student_supplement (test_id, user_id),
+            INDEX idx_batch_test_student_supplements_test (test_id),
+            INDEX idx_batch_test_student_supplements_user (user_id)
+        )`,
+        `CREATE TABLE IF NOT EXISTS SELF_TEST_ATTEMPTS (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NOT NULL,
+            subject_id INT NOT NULL,
+            subject_title VARCHAR(256) NULL,
+            chapter_ids TEXT NULL,
+            chapter_titles TEXT NULL,
+            total_questions INT NOT NULL DEFAULT 0,
+            correct_answers INT NOT NULL DEFAULT 0,
+            incorrect_answers INT NOT NULL DEFAULT 0,
+            skipped INT NOT NULL DEFAULT 0,
+            score_percent INT NOT NULL DEFAULT 0,
+            created_on DATETIME DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_self_test_attempts_user (user_id),
+            INDEX idx_self_test_attempts_subject (subject_id),
+            INDEX idx_self_test_attempts_created (created_on)
+        )`,
         `CREATE TABLE IF NOT EXISTS USER_EVENTS (
             id INT AUTO_INCREMENT PRIMARY KEY,
             user_id INT NOT NULL,
@@ -1573,6 +1602,7 @@ async function generateDBTables() {
         ('MANAGE_BATCH_TEST_SUPERVISORS', 'Manage Batch Test Supervisors'),
         ('MANAGE_BATCH_TEST_RECORDS', 'Manage Batch Test Attendance And Marks'),
         ('MANAGE_BATCH_TEST_PAPERS', 'Manage Batch Test Paper PDFs'),
+        ('MANAGE_BATCH_TEST_STUDENT_SUPPLEMENTS', 'Manage Batch Test Student Supplementary Records'),
         ('MANAGE_BATCH_STUDENT_LEVEL', 'Manage Batch Student Levels And Incharge'),
         ('USE_PAGE_MANAGE_EVENTS', 'Page For Managing Batch Events'),
         ('CREATE_BATCH_EVENT', 'Create Batch Event'),

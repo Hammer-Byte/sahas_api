@@ -25,6 +25,13 @@ const { getDevicesByUserId } = require("../db/devices");
 const { getCourseSubjectsByCourseId } = require("../db/course_subjects");
 
 const { getTestAttainableChaptersBySubjectId } = require("../db/chapters");
+const { addSelfTestAttempt, getSelfTestAttemptsByUserId, getSelfTestAttemptById } = require("../db/self_test_attempts");
+const { getSubjectById } = require("../db/subjects");
+const {
+    listStudentBatchTests,
+    getStudentBatchTestDetail,
+    createStudentBatchTestSupplement,
+} = require("../libs/student_batch_tests");
 const { requestService } = require("sahas_utils");
 const { getAllBranches } = require("../db/branches");
 const { getAllCourses } = require("../db/courses");
@@ -401,6 +408,140 @@ router.get("/:id/chapters-test-catalogue", requires_authority(AUTHORITIES.READ_U
     return res.status(200).json(courses);
 });
 
+function assertSelfOrReadUser(req, res, userId) {
+    if (!req.user?.id) {
+        res.status(401).json({ error: "Authentication Required" });
+        return false;
+    }
+    const isSelf = Number(req.user.id) === Number(userId);
+    if (!isSelf && !hasRequiredAuthority(req.user.authorities, AUTHORITIES.READ_USER)) {
+        res.status(403).json({ error: `You Don't have authority ${AUTHORITIES.READ_USER} to perform this operation` });
+        return false;
+    }
+    return true;
+}
+
+function parseChapterList(value) {
+    if (Array.isArray(value)) {
+        return value.map((item) => String(item)).filter(Boolean);
+    }
+    if (typeof value === "string" && value.trim()) {
+        try {
+            const parsed = JSON.parse(value);
+            if (Array.isArray(parsed)) {
+                return parsed.map((item) => String(item)).filter(Boolean);
+            }
+        } catch (_error) {
+            return value
+                .split(",")
+                .map((item) => item.trim())
+                .filter(Boolean);
+        }
+    }
+    return [];
+}
+
+router.get("/:id/self-test-attempts", async (req, res) => {
+    if (!req.params.id) {
+        return res.status(400).json({ error: "Missing User Id" });
+    }
+    if (!assertSelfOrReadUser(req, res, req.params.id)) {
+        return;
+    }
+
+    const subject_id = req.query.subject_id != null && req.query.subject_id !== "" ? Number(req.query.subject_id) : null;
+    const attempts = await getSelfTestAttemptsByUserId({
+        user_id: Number(req.params.id),
+        subject_id: Number.isFinite(subject_id) ? subject_id : null,
+    });
+
+    return res.status(200).json(
+        (attempts || []).map((row) => ({
+            ...row,
+            chapter_ids: parseChapterList(row.chapter_ids),
+            chapter_titles: parseChapterList(row.chapter_titles),
+        })),
+    );
+});
+
+router.get("/:id/self-test-attempts/:attemptId", async (req, res) => {
+    if (!req.params.id || !req.params.attemptId) {
+        return res.status(400).json({ error: "Missing User Id Or Attempt Id" });
+    }
+    if (!assertSelfOrReadUser(req, res, req.params.id)) {
+        return;
+    }
+
+    const attempt = await getSelfTestAttemptById({ id: Number(req.params.attemptId), user_id: Number(req.params.id) });
+    if (!attempt) {
+        return res.status(404).json({ error: "Attempt Not Found" });
+    }
+
+    return res.status(200).json({
+        ...attempt,
+        chapter_ids: parseChapterList(attempt.chapter_ids),
+        chapter_titles: parseChapterList(attempt.chapter_titles),
+    });
+});
+
+router.post("/:id/self-test-attempts", async (req, res) => {
+    if (!req.params.id) {
+        return res.status(400).json({ error: "Missing User Id" });
+    }
+    if (!req.user?.id) {
+        return res.status(401).json({ error: "Authentication Required" });
+    }
+    if (Number(req.user.id) !== Number(req.params.id)) {
+        return res.status(403).json({ error: "You Can Only Save Your Own Self Test Attempts" });
+    }
+
+    const subject_id = Number(req.body?.subject_id);
+    if (!Number.isFinite(subject_id) || subject_id <= 0) {
+        return res.status(400).json({ error: "Missing Or Invalid Subject Id" });
+    }
+
+    const subject = await getSubjectById({ id: subject_id });
+    if (!subject) {
+        return res.status(400).json({ error: "Subject Not Exist" });
+    }
+
+    const chapter_ids = parseChapterList(req.body?.chapter_ids);
+    const chapter_titles = parseChapterList(req.body?.chapter_titles);
+    const total_questions = Math.max(0, Number(req.body?.total_questions) || 0);
+    const correct_answers = Math.max(0, Number(req.body?.correct_answers) || 0);
+    const incorrect_answers = Math.max(0, Number(req.body?.incorrect_answers) || 0);
+    const skipped = Math.max(0, Number(req.body?.skipped) || 0);
+    let score_percent = Number(req.body?.score_percent);
+    if (!Number.isFinite(score_percent)) {
+        score_percent = total_questions ? Math.round((correct_answers / total_questions) * 100) : 0;
+    }
+    score_percent = Math.min(100, Math.max(0, Math.round(score_percent)));
+
+    const id = await addSelfTestAttempt({
+        user_id: Number(req.params.id),
+        subject_id,
+        subject_title: subject.title || req.body?.subject_title || null,
+        chapter_ids: JSON.stringify(chapter_ids),
+        chapter_titles: JSON.stringify(chapter_titles),
+        total_questions,
+        correct_answers,
+        incorrect_answers,
+        skipped,
+        score_percent,
+    });
+
+    if (!id) {
+        return res.status(400).json({ error: "Failed To Save Self Test Attempt" });
+    }
+
+    const attempt = await getSelfTestAttemptById({ id, user_id: Number(req.params.id) });
+    return res.status(201).json({
+        ...attempt,
+        chapter_ids: parseChapterList(attempt.chapter_ids),
+        chapter_titles: parseChapterList(attempt.chapter_titles),
+    });
+});
+
 // Get all notes for a specific user
 router.get("/:id/global-notes", requires_authority(AUTHORITIES.READ_GLOBAL_NOTE), async (req, res) => {
     const { id } = req.params;
@@ -423,6 +564,61 @@ router.get("/:id/batches", requires_authority(AUTHORITIES.READ_USER), async (req
     }
 
     res.status(200).json(await getBatchesByUserId({ user_id: id }));
+});
+
+// Batch exams for a user (own tests/results only) — same pattern as chapters-test-catalogue / self-test-attempts
+router.get("/:id/batch-tests", async (req, res) => {
+    if (!req.params.id) {
+        return res.status(400).json({ error: "Missing User Id" });
+    }
+    if (!assertSelfOrReadUser(req, res, req.params.id)) {
+        return;
+    }
+    return res.status(200).json(await listStudentBatchTests({ user_id: Number(req.params.id), filter: req.query.filter }));
+});
+
+router.get("/:id/batch-tests/:testId", async (req, res) => {
+    if (!req.params.id || !req.params.testId) {
+        return res.status(400).json({ error: "Missing User Id Or Test Id" });
+    }
+    if (!assertSelfOrReadUser(req, res, req.params.id)) {
+        return;
+    }
+    const testId = Number(req.params.testId);
+    if (!Number.isFinite(testId)) {
+        return res.status(400).json({ error: "Invalid Test Id" });
+    }
+    const detail = await getStudentBatchTestDetail({ user_id: Number(req.params.id), test_id: testId });
+    if (!detail) {
+        return res.status(404).json({ error: "Test Not Found" });
+    }
+    return res.status(200).json(detail);
+});
+
+router.post("/:id/batch-tests/:testId/supplement", async (req, res) => {
+    if (!req.params.id || !req.params.testId) {
+        return res.status(400).json({ error: "Missing User Id Or Test Id" });
+    }
+    if (!req.user?.id) {
+        return res.status(401).json({ error: "Authentication Required" });
+    }
+    if (Number(req.user.id) !== Number(req.params.id)) {
+        return res.status(403).json({ error: "You Can Only Upload Your Own Supplement" });
+    }
+    const testId = Number(req.params.testId);
+    if (!Number.isFinite(testId)) {
+        return res.status(400).json({ error: "Invalid Test Id" });
+    }
+    const file_url = typeof req.body?.file_url === "string" ? req.body.file_url.trim() : "";
+    const result = await createStudentBatchTestSupplement({
+        user_id: Number(req.params.id),
+        test_id: testId,
+        file_url,
+    });
+    if (result.error) {
+        return res.status(result.status).json({ error: result.error });
+    }
+    return res.status(result.status).json(result.data);
 });
 
 router.get("/:id/batches/:batchId/attendance", requires_authority(AUTHORITIES.READ_USER), async (req, res) => {

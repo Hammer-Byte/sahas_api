@@ -344,19 +344,166 @@ function deleteBatchTestPaper({ test_id, paper_type }) {
     );
 }
 
+function getBatchTestSupplementsByTestId({ test_id }) {
+    return executeSQLQueryParameterized(
+        `SELECT BATCH_TEST_STUDENT_SUPPLEMENTS.*, USERS.full_name AS uploaded_by_full_name
+         FROM BATCH_TEST_STUDENT_SUPPLEMENTS
+         LEFT JOIN USERS ON USERS.id = BATCH_TEST_STUDENT_SUPPLEMENTS.uploaded_by
+         WHERE BATCH_TEST_STUDENT_SUPPLEMENTS.test_id = ?`,
+        [test_id],
+    ).catch((error) => {
+        logger.error(`getBatchTestSupplementsByTestId: ${error}`);
+        return [];
+    });
+}
+
+function getBatchTestStudentSupplement({ test_id, user_id }) {
+    return executeSQLQueryParameterized(
+        `SELECT * FROM BATCH_TEST_STUDENT_SUPPLEMENTS WHERE test_id = ? AND user_id = ?`,
+        [test_id, user_id],
+    )
+        .then((rows) => (rows.length ? rows[0] : false))
+        .catch((error) => {
+            logger.error(`getBatchTestStudentSupplement: ${error}`);
+            return false;
+        });
+}
+
+function addBatchTestStudentSupplement({ test_id, user_id, file_url, uploaded_by = null }) {
+    return executeSQLQueryParameterized(
+        `INSERT INTO BATCH_TEST_STUDENT_SUPPLEMENTS (test_id, user_id, file_url, uploaded_by) VALUES (?,?,?,?)`,
+        [test_id, user_id, file_url, uploaded_by],
+    )
+        .then((result) => result.insertId)
+        .catch((error) => {
+            logger.error(`addBatchTestStudentSupplement: ${error}`);
+            return false;
+        });
+}
+
+function upsertBatchTestStudentSupplement({ test_id, user_id, file_url, uploaded_by = null }) {
+    return executeSQLQueryParameterized(
+        `INSERT INTO BATCH_TEST_STUDENT_SUPPLEMENTS (test_id, user_id, file_url, uploaded_by) VALUES (?,?,?,?)
+         ON DUPLICATE KEY UPDATE file_url=VALUES(file_url), uploaded_by=VALUES(uploaded_by)`,
+        [test_id, user_id, file_url, uploaded_by],
+    ).catch((error) => {
+        logger.error(`upsertBatchTestStudentSupplement: ${error}`);
+        return false;
+    });
+}
+
+function deleteBatchTestStudentSupplement({ test_id, user_id }) {
+    return executeSQLQueryParameterized(`DELETE FROM BATCH_TEST_STUDENT_SUPPLEMENTS WHERE test_id=? AND user_id=?`, [test_id, user_id]).catch(
+        (error) => {
+            logger.error(`deleteBatchTestStudentSupplement: ${error}`);
+            return false;
+        },
+    );
+}
+
+function getStudentBatchTestsByUserId({ user_id }) {
+    return executeSQLQueryParameterized(
+        `SELECT BATCH_TESTS.*,
+                SUBJECTS.title AS subject_title,
+                BATCHES.title AS batch_title,
+                BATCHES.id AS batch_id,
+                BATCH_USERS.roll_no,
+                BATCH_USERS.is_left,
+                BATCH_TEST_RECORDS.attendance_status,
+                BATCH_TEST_RECORDS.marks_obtained,
+                BATCH_TEST_RECORDS.result_status_id,
+                BATCH_TEST_RECORDS.comment AS record_comment,
+                TEST_RESULT_STATUSES.title AS result_status_title,
+                TEST_RESULT_STATUSES.color AS result_status_color,
+                SUPPLEMENT.file_url AS supplement_file_url,
+                SUPPLEMENT.uploaded_on AS supplement_uploaded_on,
+                (SELECT COUNT(*) FROM BATCH_TEST_PAPERS P WHERE P.test_id = BATCH_TESTS.id AND P.paper_type = 'PAPER') AS has_paper,
+                (SELECT COUNT(*) FROM BATCH_TEST_PAPERS P WHERE P.test_id = BATCH_TESTS.id AND P.paper_type = 'SOLUTION') AS has_solution,
+                (SELECT COUNT(*) FROM BATCH_TEST_PAPERS P WHERE P.test_id = BATCH_TESTS.id AND P.paper_type = 'TOPPERS') AS has_toppers
+         FROM BATCH_USERS
+         INNER JOIN BATCH_TESTS ON BATCH_TESTS.batch_id = BATCH_USERS.batch_id
+         INNER JOIN BATCHES ON BATCHES.id = BATCH_USERS.batch_id
+         LEFT JOIN SUBJECTS ON SUBJECTS.id = BATCH_TESTS.subject_id
+         LEFT JOIN BATCH_TEST_RECORDS
+            ON BATCH_TEST_RECORDS.test_id = BATCH_TESTS.id AND BATCH_TEST_RECORDS.user_id = BATCH_USERS.user_id
+         LEFT JOIN TEST_RESULT_STATUSES ON TEST_RESULT_STATUSES.id = BATCH_TEST_RECORDS.result_status_id
+         LEFT JOIN BATCH_TEST_STUDENT_SUPPLEMENTS SUPPLEMENT
+            ON SUPPLEMENT.test_id = BATCH_TESTS.id AND SUPPLEMENT.user_id = BATCH_USERS.user_id
+         WHERE BATCH_USERS.user_id = ?
+           AND BATCH_USERS.is_left = FALSE
+         ORDER BY BATCH_TESTS.test_date DESC, BATCH_TESTS.id DESC`,
+        [user_id],
+    )
+        .then((rows) => (rows || []).map((row) => ({ ...row, is_left: !!row.is_left })))
+        .catch((error) => {
+            logger.error(`getStudentBatchTestsByUserId: ${error}`);
+            return [];
+        });
+}
+
+function getStudentBatchTestById({ test_id, user_id }) {
+    return executeSQLQueryParameterized(
+        `SELECT BATCH_TESTS.*,
+                SUBJECTS.title AS subject_title,
+                BATCHES.title AS batch_title,
+                BATCHES.id AS batch_id,
+                BATCH_USERS.roll_no,
+                BATCH_USERS.is_left,
+                BATCH_TEST_RECORDS.attendance_status,
+                BATCH_TEST_RECORDS.marks_obtained,
+                BATCH_TEST_RECORDS.result_status_id,
+                BATCH_TEST_RECORDS.comment AS record_comment,
+                TEST_RESULT_STATUSES.title AS result_status_title,
+                TEST_RESULT_STATUSES.color AS result_status_color,
+                SUPPLEMENT.id AS supplement_id,
+                SUPPLEMENT.file_url AS supplement_file_url,
+                SUPPLEMENT.uploaded_on AS supplement_uploaded_on
+         FROM BATCH_USERS
+         INNER JOIN BATCH_TESTS ON BATCH_TESTS.batch_id = BATCH_USERS.batch_id AND BATCH_TESTS.id = ?
+         INNER JOIN BATCHES ON BATCHES.id = BATCH_USERS.batch_id
+         LEFT JOIN SUBJECTS ON SUBJECTS.id = BATCH_TESTS.subject_id
+         LEFT JOIN BATCH_TEST_RECORDS
+            ON BATCH_TEST_RECORDS.test_id = BATCH_TESTS.id AND BATCH_TEST_RECORDS.user_id = BATCH_USERS.user_id
+         LEFT JOIN TEST_RESULT_STATUSES ON TEST_RESULT_STATUSES.id = BATCH_TEST_RECORDS.result_status_id
+         LEFT JOIN BATCH_TEST_STUDENT_SUPPLEMENTS SUPPLEMENT
+            ON SUPPLEMENT.test_id = BATCH_TESTS.id AND SUPPLEMENT.user_id = BATCH_USERS.user_id
+         WHERE BATCH_USERS.user_id = ?
+           AND BATCH_USERS.is_left = FALSE
+         LIMIT 1`,
+        [test_id, user_id],
+    )
+        .then((rows) => (rows.length ? { ...rows[0], is_left: !!rows[0].is_left } : false))
+        .catch((error) => {
+            logger.error(`getStudentBatchTestById: ${error}`);
+            return false;
+        });
+}
+
 async function getBatchTestDetail({ id }) {
     const test = await getBatchTestById({ id });
     if (!test) {
         return false;
     }
 
-    const [supervisors, records, papers] = await Promise.all([
+    const [supervisors, records, papers, supplements] = await Promise.all([
         getBatchTestSupervisors({ test_id: id }),
         getBatchTestRecords({ test_id: id, batch_id: test.batch_id }),
         getBatchTestPapers({ test_id: id }),
+        getBatchTestSupplementsByTestId({ test_id: id }),
     ]);
 
-    return { ...test, supervisors, records, papers };
+    const supplementByUser = new Map((supplements || []).map((row) => [Number(row.user_id), row]));
+    const recordsWithSupplements = (records || []).map((row) => {
+        const supplement = supplementByUser.get(Number(row.user_id));
+        return {
+            ...row,
+            supplement_file_url: supplement?.file_url || null,
+            supplement_uploaded_on: supplement?.uploaded_on || null,
+            supplement_id: supplement?.id || null,
+        };
+    });
+
+    return { ...test, supervisors, records: recordsWithSupplements, papers };
 }
 
 function getBatchTestSubjectsByCourseId({ course_id }) {
@@ -398,4 +545,11 @@ module.exports = {
     deleteBatchTestPaper,
     getBatchTestDetail,
     getBatchTestSubjectsByCourseId,
+    getBatchTestSupplementsByTestId,
+    getBatchTestStudentSupplement,
+    addBatchTestStudentSupplement,
+    upsertBatchTestStudentSupplement,
+    deleteBatchTestStudentSupplement,
+    getStudentBatchTestsByUserId,
+    getStudentBatchTestById,
 };

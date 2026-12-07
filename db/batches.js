@@ -1,51 +1,104 @@
-const { executeSQLQueryParameterized } = require("../libs/db");
+const { executeSQLQueryParameterized, executeSQLQueryRaw } = require("../libs/db");
 const { logger } = require("sahas_utils");
 const { deleteBatchGlobalNoteHistoryByBatchId } = require("./batch_global_note_history");
 
+let hwMonitorColumnReady = false;
+let batchCourseColumnReady = false;
+
+async function ensureHwMonitorColumn() {
+    if (hwMonitorColumnReady) return true;
+    try {
+        await executeSQLQueryRaw(
+            `ALTER TABLE BATCH_USERS ADD COLUMN is_hw_monitor BOOLEAN NOT NULL DEFAULT FALSE`,
+        );
+    } catch (error) {
+        const message = String(error?.message || error || "");
+        if (!/Duplicate column name/i.test(message)) {
+            logger.error(`ensureHwMonitorColumn: ${error}`);
+        }
+    }
+    hwMonitorColumnReady = true;
+    return true;
+}
+
+async function ensureBatchCourseColumn() {
+    if (batchCourseColumnReady) return true;
+    try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCHES ADD COLUMN course_id INT NULL`);
+    } catch (error) {
+        const message = String(error?.message || error || "");
+        if (!/Duplicate column name/i.test(message)) {
+            logger.error(`ensureBatchCourseColumn: ${error}`);
+        }
+    }
+    try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCHES ADD INDEX idx_batches_course (course_id)`);
+    } catch (_error) {
+        // index may already exist
+    }
+    batchCourseColumnReady = true;
+    return true;
+}
+
 function getAllBatches() {
-    return executeSQLQueryParameterized(
-        `SELECT BATCHES.*, BRANCHES.title AS branch_title
-         FROM BATCHES
-         LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
-         ORDER BY BATCHES.id DESC`,
-    ).catch((error) => {
-        logger.error(`getAllBatches: ${error}`);
-        return [];
-    });
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `SELECT BATCHES.*, BRANCHES.title AS branch_title, COURSES.title AS course_title
+                 FROM BATCHES
+                 LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
+                 LEFT JOIN COURSES ON COURSES.id = BATCHES.course_id
+                 ORDER BY BATCHES.id DESC`,
+            ),
+        )
+        .catch((error) => {
+            logger.error(`getAllBatches: ${error}`);
+            return [];
+        });
 }
 
 function getBatchesByBranchId({ branch_id }) {
-    return executeSQLQueryParameterized(
-        `SELECT BATCHES.*, BRANCHES.title AS branch_title
-         FROM BATCHES
-         LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
-         WHERE BATCHES.branch_id = ?
-         ORDER BY BATCHES.id DESC`,
-        [branch_id],
-    ).catch((error) => {
-        logger.error(`getBatchesByBranchId: ${error}`);
-        return [];
-    });
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `SELECT BATCHES.*, BRANCHES.title AS branch_title, COURSES.title AS course_title
+                 FROM BATCHES
+                 LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
+                 LEFT JOIN COURSES ON COURSES.id = BATCHES.course_id
+                 WHERE BATCHES.branch_id = ?
+                 ORDER BY BATCHES.id DESC`,
+                [branch_id],
+            ),
+        )
+        .catch((error) => {
+            logger.error(`getBatchesByBranchId: ${error}`);
+            return [];
+        });
 }
 
 function getBatchesByControllerUserId({ user_id }) {
-    return executeSQLQueryParameterized(
-        `SELECT DISTINCT BATCHES.*, BRANCHES.title AS branch_title
-         FROM BATCHES
-         LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
-         WHERE BATCHES.id IN (SELECT batch_id FROM BATCH_CONTROLLERS WHERE user_id = ?)
-            OR BATCHES.id IN (
-                SELECT BATCH_TESTS.batch_id
-                FROM BATCH_TESTS
-                INNER JOIN BATCH_TEST_SUPERVISORS ON BATCH_TEST_SUPERVISORS.test_id = BATCH_TESTS.id
-                WHERE BATCH_TEST_SUPERVISORS.user_id = ?
-            )
-         ORDER BY BATCHES.id DESC`,
-        [user_id, user_id],
-    ).catch((error) => {
-        logger.error(`getBatchesByControllerUserId: ${error}`);
-        return [];
-    });
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `SELECT DISTINCT BATCHES.*, BRANCHES.title AS branch_title, COURSES.title AS course_title
+                 FROM BATCHES
+                 LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
+                 LEFT JOIN COURSES ON COURSES.id = BATCHES.course_id
+                 WHERE BATCHES.id IN (SELECT batch_id FROM BATCH_CONTROLLERS WHERE user_id = ?)
+                    OR BATCHES.id IN (
+                        SELECT BATCH_TESTS.batch_id
+                        FROM BATCH_TESTS
+                        INNER JOIN BATCH_TEST_SUPERVISORS ON BATCH_TEST_SUPERVISORS.test_id = BATCH_TESTS.id
+                        WHERE BATCH_TEST_SUPERVISORS.user_id = ?
+                    )
+                 ORDER BY BATCHES.id DESC`,
+                [user_id, user_id],
+            ),
+        )
+        .catch((error) => {
+            logger.error(`getBatchesByControllerUserId: ${error}`);
+            return [];
+        });
 }
 
 function isBatchController({ batch_id, user_id }) {
@@ -101,13 +154,17 @@ function countBatchControllers({ batch_id }) {
 }
 
 function getBatchById({ id }) {
-    return executeSQLQueryParameterized(
-        `SELECT BATCHES.*, BRANCHES.title AS branch_title
-         FROM BATCHES
-         LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
-         WHERE BATCHES.id = ?`,
-        [id],
-    )
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `SELECT BATCHES.*, BRANCHES.title AS branch_title, COURSES.title AS course_title
+                 FROM BATCHES
+                 LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
+                 LEFT JOIN COURSES ON COURSES.id = BATCHES.course_id
+                 WHERE BATCHES.id = ?`,
+                [id],
+            ),
+        )
         .then((result) => (result.length > 0 ? result[0] : false))
         .catch((error) => {
             logger.error(`getBatchById: ${error}`);
@@ -115,20 +172,64 @@ function getBatchById({ id }) {
         });
 }
 
-function addBatch({ title, description = null, branch_id = null, start_date = null, end_date = null, active = true, created_by = null }) {
-    return executeSQLQueryParameterized(
-        `INSERT INTO BATCHES (title, description, branch_id, start_date, end_date, active, created_by) VALUES (?,?,?,?,?,?,?)`,
-        [title, description || null, branch_id || null, start_date || null, end_date || null, active !== false, created_by],
-    )
+function addBatch({
+    title,
+    description = null,
+    branch_id = null,
+    course_id = null,
+    start_date = null,
+    end_date = null,
+    active = true,
+    created_by = null,
+}) {
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `INSERT INTO BATCHES (title, description, branch_id, course_id, start_date, end_date, active, created_by)
+                 VALUES (?,?,?,?,?,?,?,?)`,
+                [
+                    title,
+                    description || null,
+                    branch_id || null,
+                    course_id || null,
+                    start_date || null,
+                    end_date || null,
+                    active !== false,
+                    created_by,
+                ],
+            ),
+        )
         .then((result) => result.insertId)
         .catch((error) => logger.error(`addBatch: ${error}`));
 }
 
-function updateBatchById({ id, title, description = null, branch_id = null, start_date = null, end_date = null, active = true }) {
-    return executeSQLQueryParameterized(
-        `UPDATE BATCHES SET title=?, description=?, branch_id=?, start_date=?, end_date=?, active=? WHERE id=?`,
-        [title, description || null, branch_id || null, start_date || null, end_date || null, !!active, id],
-    ).catch((error) => logger.error(`updateBatchById: ${error}`));
+function updateBatchById({
+    id,
+    title,
+    description = null,
+    branch_id = null,
+    course_id = null,
+    start_date = null,
+    end_date = null,
+    active = true,
+}) {
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `UPDATE BATCHES SET title=?, description=?, branch_id=?, course_id=?, start_date=?, end_date=?, active=? WHERE id=?`,
+                [
+                    title,
+                    description || null,
+                    branch_id || null,
+                    course_id || null,
+                    start_date || null,
+                    end_date || null,
+                    !!active,
+                    id,
+                ],
+            ),
+        )
+        .catch((error) => logger.error(`updateBatchById: ${error}`));
 }
 
 function deleteBatchById({ id }) {
@@ -141,24 +242,31 @@ function deleteBatchById({ id }) {
 }
 
 function getBatchesByUserId({ user_id }) {
-    return executeSQLQueryParameterized(
-        `SELECT BATCHES.*, BRANCHES.title AS branch_title, BATCH_USERS.created_on AS assigned_on,
-                BATCH_USERS.roll_no
-         FROM BATCH_USERS
-         INNER JOIN BATCHES ON BATCHES.id = BATCH_USERS.batch_id
-         LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
-         WHERE BATCH_USERS.user_id = ?
-         ORDER BY BATCHES.id DESC`,
-        [user_id],
-    ).catch((error) => {
-        logger.error(`getBatchesByUserId: ${error}`);
-        return [];
-    });
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `SELECT BATCHES.*, BRANCHES.title AS branch_title, COURSES.title AS course_title,
+                        BATCH_USERS.created_on AS assigned_on,
+                        BATCH_USERS.roll_no
+                 FROM BATCH_USERS
+                 INNER JOIN BATCHES ON BATCHES.id = BATCH_USERS.batch_id
+                 LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
+                 LEFT JOIN COURSES ON COURSES.id = BATCHES.course_id
+                 WHERE BATCH_USERS.user_id = ?
+                 ORDER BY BATCHES.id DESC`,
+                [user_id],
+            ),
+        )
+        .catch((error) => {
+            logger.error(`getBatchesByUserId: ${error}`);
+            return [];
+        });
 }
 
 const BATCH_USER_SELECT = `SELECT BATCH_USERS.id, BATCH_USERS.batch_id, BATCH_USERS.user_id, BATCH_USERS.roll_no,
                 BATCH_USERS.level_id, BATCH_USERS.incharge_user_id,
                 BATCH_USERS.is_left, BATCH_USERS.left_on,
+                BATCH_USERS.is_hw_monitor,
                 BATCH_USERS.created_on AS assigned_on,
                 USERS.full_name, USERS.email, USERS.phone, USERS.active,
                 LEVELS.title AS level_title, LEVELS.color AS level_color,
@@ -170,11 +278,16 @@ const BATCH_USER_SELECT = `SELECT BATCH_USERS.id, BATCH_USERS.batch_id, BATCH_US
 
 async function getUsersByBatchId({ batch_id }) {
     try {
+        await ensureHwMonitorColumn();
         const rows = await executeSQLQueryParameterized(
             `${BATCH_USER_SELECT} WHERE BATCH_USERS.batch_id = ? ORDER BY BATCH_USERS.roll_no ASC, BATCH_USERS.id ASC`,
             [batch_id],
         );
-        const users = (rows || []).map((row) => ({ ...row, is_left: !!row.is_left }));
+        const users = (rows || []).map((row) => ({
+            ...row,
+            is_left: !!row.is_left,
+            is_hw_monitor: !!row.is_hw_monitor,
+        }));
         if (!users.length) {
             return users;
         }
@@ -244,12 +357,45 @@ function updateBatchUserLeftByUserId({ batch_id, user_id, is_left = true }) {
 }
 
 function getBatchUserById({ id }) {
-    return executeSQLQueryParameterized(`${BATCH_USER_SELECT} WHERE BATCH_USERS.id = ?`, [id])
-        .then((result) => (result.length > 0 ? { ...result[0], is_left: !!result[0].is_left } : false))
+    return ensureHwMonitorColumn()
+        .then(() => executeSQLQueryParameterized(`${BATCH_USER_SELECT} WHERE BATCH_USERS.id = ?`, [id]))
+        .then((result) =>
+            result.length > 0
+                ? { ...result[0], is_left: !!result[0].is_left, is_hw_monitor: !!result[0].is_hw_monitor }
+                : false,
+        )
         .catch((error) => {
             logger.error(`getBatchUserById: ${error}`);
             return false;
         });
+}
+
+function updateBatchUserHwMonitor({ batch_id, user_id, is_hw_monitor = false }) {
+    return ensureHwMonitorColumn()
+        .then(() =>
+            executeSQLQueryParameterized(`UPDATE BATCH_USERS SET is_hw_monitor=? WHERE batch_id=? AND user_id=?`, [
+                !!is_hw_monitor,
+                batch_id,
+                user_id,
+            ]),
+        )
+        .then(() => true)
+        .catch((error) => {
+            logger.error(`updateBatchUserHwMonitor: ${error}`);
+            return false;
+        });
+}
+
+function addUserToBatchWithMonitor({ batch_id, user_id, roll_no, created_by = null, is_hw_monitor = false }) {
+    return ensureHwMonitorColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `INSERT INTO BATCH_USERS (batch_id, user_id, roll_no, created_by, is_hw_monitor) VALUES (?,?,?,?,?)`,
+                [batch_id, user_id, roll_no, created_by, !!is_hw_monitor],
+            ),
+        )
+        .then((result) => result.insertId)
+        .catch((error) => logger.error(`addUserToBatchWithMonitor: ${error}`));
 }
 
 function isUserAssignable({ user_id }) {
@@ -319,6 +465,31 @@ function getUserBatchAttendanceByDateRange({ user_id, batch_id, start_date, end_
         logger.error(`getUserBatchAttendanceByDateRange: ${error}`);
         return [];
     });
+}
+
+/** Map of batch_id → PRESENT|ABSENT for one user on one date (membership batches only). */
+function getUserAttendanceByBatchIdsAndDate({ user_id, batch_ids = [], attendance_date }) {
+    if (!batch_ids.length) return Promise.resolve(new Map());
+    const placeholders = batch_ids.map(() => "?").join(",");
+    return executeSQLQueryParameterized(
+        `SELECT batch_id, status
+         FROM BATCH_ATTENDANCE
+         WHERE user_id = ? AND attendance_date = ? AND batch_id IN (${placeholders})`,
+        [user_id, attendance_date, ...batch_ids],
+    )
+        .then((rows) => {
+            const map = new Map();
+            for (const row of rows || []) {
+                if (row?.batch_id != null && row.status) {
+                    map.set(Number(row.batch_id), String(row.status).toUpperCase());
+                }
+            }
+            return map;
+        })
+        .catch((error) => {
+            logger.error(`getUserAttendanceByBatchIdsAndDate: ${error}`);
+            return new Map();
+        });
 }
 
 function deleteBatchAttendanceByDate({ batch_id, attendance_date, user_ids = null }) {
@@ -413,9 +584,14 @@ module.exports = {
     updateBatchUserRollNoById,
     updateBatchUserLevelById,
     updateBatchUserLeftByUserId,
+    updateBatchUserHwMonitor,
+    addUserToBatchWithMonitor,
+    ensureHwMonitorColumn,
+    ensureBatchCourseColumn,
     removeUserFromBatch,
     getBatchAttendanceByDate,
     getUserBatchAttendanceByDateRange,
+    getUserAttendanceByBatchIdsAndDate,
     deleteBatchAttendanceByDate,
     addBatchAttendanceRecords,
     getBatchUserIds,

@@ -20,9 +20,11 @@ const {
     countBatchControllers,
     getNextRollNo,
     addUserToBatch,
+    addUserToBatchWithMonitor,
     updateBatchUserRollNoById,
     updateBatchUserLevelById,
     updateBatchUserLeftByUserId,
+    updateBatchUserHwMonitor,
     removeUserFromBatch,
     getBatchAttendanceByDate,
     deleteBatchAttendanceByDate,
@@ -466,12 +468,22 @@ router.post("/:id/users", requires_authority(AUTHORITIES.ASSIGN_BATCH_STUDENT), 
     }
 
     const roll_no = await getNextRollNo({ batch_id: req.params.id });
-    const id = await addUserToBatch({
-        batch_id: req.params.id,
-        user_id: validatedRequestBody.user_id,
-        roll_no,
-        created_by: req.user?.id,
-    });
+    const wantMonitor = !!req.body?.is_hw_monitor;
+    const canAppointMonitor = (req.user?.authorities || []).includes(AUTHORITIES.MANAGE_BATCH_HW_MONITOR);
+    const id = wantMonitor && canAppointMonitor
+        ? await addUserToBatchWithMonitor({
+              batch_id: req.params.id,
+              user_id: validatedRequestBody.user_id,
+              roll_no,
+              created_by: req.user?.id,
+              is_hw_monitor: true,
+          })
+        : await addUserToBatch({
+              batch_id: req.params.id,
+              user_id: validatedRequestBody.user_id,
+              roll_no,
+              created_by: req.user?.id,
+          });
 
     const assigned = await getBatchUserById({ id });
     if (assigned) {
@@ -491,6 +503,36 @@ router.post("/:id/users", requires_authority(AUTHORITIES.ASSIGN_BATCH_STUDENT), 
 
     return res.status(400).json({ error: "Failed To Assign User To Batch" });
 });
+
+router.patch(
+    "/:id/users/:userId/hw-monitor",
+    requires_authority(AUTHORITIES.MANAGE_BATCH_HW_MONITOR),
+    async (req, res) => {
+        const batch = await getBatchById({ id: req.params.id });
+        if (!batch) {
+            return res.status(400).json({ error: "Batch Not Exist" });
+        }
+
+        const inBatch = await isUserInBatch({ batch_id: req.params.id, user_id: req.params.userId });
+        if (!inBatch) {
+            return res.status(400).json({ error: "User Not In Batch" });
+        }
+
+        const is_hw_monitor = !!req.body?.is_hw_monitor;
+        const ok = await updateBatchUserHwMonitor({
+            batch_id: req.params.id,
+            user_id: req.params.userId,
+            is_hw_monitor,
+        });
+        if (!ok) {
+            return res.status(400).json({ error: "Failed To Update HW Monitor" });
+        }
+
+        const users = await getUsersByBatchId({ batch_id: req.params.id });
+        const updated = (users || []).find((row) => Number(row.user_id) === Number(req.params.userId));
+        return res.status(200).json(updated || { user_id: Number(req.params.userId), is_hw_monitor });
+    },
+);
 
 router.patch("/:id/users/roll_nos", requires_authority(AUTHORITIES.ASSIGN_BATCH_STUDENT), async (req, res) => {
     const batch = await requireBatchController(req, res);

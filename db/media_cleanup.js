@@ -31,6 +31,7 @@ function assertCdnCleanupAllowed() {
  */
 const CDN_URL_SELECTS = [
     "SELECT cdn_url AS url FROM CHAPTER_MEDIA WHERE cdn_url IS NOT NULL AND cdn_url != ''",
+    "SELECT test_questions_pool AS url FROM SUBJECT_CHAPTERS WHERE test_questions_pool IS NOT NULL AND test_questions_pool != ''",
     "SELECT image AS url FROM USERS WHERE image IS NOT NULL AND image != ''",
     "SELECT image AS url FROM COURSES WHERE image IS NOT NULL AND image != ''",
     "SELECT image AS url FROM COURSE_CATEGORIES WHERE image IS NOT NULL AND image != ''",

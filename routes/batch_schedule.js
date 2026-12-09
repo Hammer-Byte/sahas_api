@@ -6,9 +6,12 @@ const { hasRequiredAuthority } = require("../utils");
 const {
     getAllBatches,
     getBatchesByBranchId,
+    getBatchesControlledOnlyByUserId,
+    getControlledBatchIdsByUserId,
     getBatchById,
     getUsersByBatchId,
     getBatchUserIds,
+    isBatchController,
 } = require("../db/batches");
 const {
     getBatchScheduleByBatchId,
@@ -16,6 +19,7 @@ const {
     ensureScheduleColumns,
 } = require("../db/batch_schedule");
 const {
+    parseDueDate,
     getLecturesByBatchId,
     getLectureById,
     getLecturesByTeacherId,
@@ -58,19 +62,63 @@ const router = libExpress.Router();
 const LECTURE_STATUSES = ["PLANNED", "CONDUCTED", "CANCELLED", "CHANGED"];
 const HW_STATUSES = ["PENDING", "DONE", "NOT_DONE"];
 
-function canManageDelivery(req, lecture) {
+function canSeeAllScheduleBatches(req) {
+    const roles = req?.user?.roles || [];
+    return roles.includes("ADMIN") || roles.includes("DEVELOPER");
+}
+
+async function userControlsBatch(req, batch_id) {
+    if (!req.user?.id || batch_id == null) return false;
+    return isBatchController({ batch_id, user_id: req.user.id });
+}
+
+/** Read access to a batch schedule (page authority already required on most routes). */
+async function assertCanAccessBatchSchedule(req, res, batch_id) {
+    if (canSeeAllScheduleBatches(req)) return true;
+    if (await userControlsBatch(req, batch_id)) return true;
+    res.status(403).json({ error: "You Don't have access to this batch schedule" });
+    return false;
+}
+
+/** Create/update/delete lectures & templates: authority OR Admin/Developer OR controller. */
+async function canMutateBatchSchedule(req, batch_id, authority) {
+    if (authority && hasRequiredAuthority(req.user?.authorities, authority)) return true;
+    if (canSeeAllScheduleBatches(req)) return true;
+    return userControlsBatch(req, batch_id);
+}
+
+async function canManageDelivery(req, lecture) {
     if (hasRequiredAuthority(req.user?.authorities, AUTHORITIES.MANAGE_BATCH_LECTURE_DELIVERY)) return true;
-    return Number(lecture?.teacher_id) === Number(req.user?.id);
+    if (Number(lecture?.teacher_id) === Number(req.user?.id)) return true;
+    if (canSeeAllScheduleBatches(req)) return true;
+    return userControlsBatch(req, lecture?.batch_id);
 }
 
-function canManageHomework(req, lecture) {
+async function canManageHomework(req, lecture) {
     if (hasRequiredAuthority(req.user?.authorities, AUTHORITIES.MANAGE_BATCH_LECTURE_HOMEWORK)) return true;
-    return Number(lecture?.teacher_id) === Number(req.user?.id);
+    if (Number(lecture?.teacher_id) === Number(req.user?.id)) return true;
+    if (canSeeAllScheduleBatches(req)) return true;
+    return userControlsBatch(req, lecture?.batch_id);
 }
 
-function canManagePunishment(req, lecture) {
+async function canManagePunishment(req, lecture) {
     if (hasRequiredAuthority(req.user?.authorities, AUTHORITIES.MANAGE_BATCH_LECTURE_PUNISHMENT)) return true;
-    return Number(lecture?.teacher_id) === Number(req.user?.id);
+    if (Number(lecture?.teacher_id) === Number(req.user?.id)) return true;
+    if (canSeeAllScheduleBatches(req)) return true;
+    return userControlsBatch(req, lecture?.batch_id);
+}
+
+/** Middleware: CREATE/UPDATE/DELETE authority OR Admin/Developer OR batch controller. */
+function requireLectureMutate(authority) {
+    return async (req, res, next) => {
+        try {
+            const batchId = req.params.batchId;
+            if (await canMutateBatchSchedule(req, batchId, authority)) return next();
+            return res.status(403).json({ error: "You Don't have authority for this batch schedule action" });
+        } catch (error) {
+            return res.status(500).json({ error: "Authority check failed" });
+        }
+    };
 }
 
 function normalizeTime(value) {
@@ -127,10 +175,20 @@ function weekStartFromDate(ymd) {
 }
 
 router.get("/batches", requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE), async (req, res) => {
-    if (req.query.branch_id) {
-        return res.status(200).json(await getBatchesByBranchId({ branch_id: Number(req.query.branch_id) }));
+    const branch_id =
+        req.query.branch_id != null && req.query.branch_id !== "" ? Number(req.query.branch_id) : null;
+    if (canSeeAllScheduleBatches(req)) {
+        if (Number.isFinite(branch_id)) {
+            return res.status(200).json(await getBatchesByBranchId({ branch_id }));
+        }
+        return res.status(200).json(await getAllBatches());
     }
-    return res.status(200).json(await getAllBatches());
+    return res.status(200).json(
+        await getBatchesControlledOnlyByUserId({
+            user_id: req.user.id,
+            branch_id: Number.isFinite(branch_id) ? branch_id : null,
+        }),
+    );
 });
 
 router.get(
@@ -139,6 +197,7 @@ router.get(
     async (req, res) => {
         const batch = await getBatchById({ id: req.params.batchId });
         if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
+        if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
         await ensureScheduleColumns();
         return res.status(200).json(await getBatchScheduleByBatchId({ batch_id: req.params.batchId }));
     },
@@ -146,7 +205,7 @@ router.get(
 
 router.put("/batches/:batchId/weekly", async (req, res) => {
     const canEdit =
-        hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_BATCH_LECTURE) ||
+        (await canMutateBatchSchedule(req, req.params.batchId, AUTHORITIES.UPDATE_BATCH_LECTURE)) ||
         hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_BATCH);
     if (!canEdit) {
         return res.status(403).json({ error: "You Don't have authority to update weekly schedule" });
@@ -169,6 +228,7 @@ router.get(
     async (req, res) => {
         const batch = await getBatchById({ id: req.params.batchId });
         if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
+        if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
 
         // Prefer explicit query; otherwise use the batch's course (timetable is batch-scoped)
         const fromQuery = req.query.course_id != null ? Number(req.query.course_id) : null;
@@ -190,14 +250,16 @@ router.get(
     async (req, res) => {
         const batch = await getBatchById({ id: req.params.batchId });
         if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
+        if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
         const templates = await getTemplatesByBatchId({ batch_id: req.params.batchId });
         return res.status(200).json(templates);
     },
 );
 
-router.post("/batches/:batchId/lecture-templates", requires_authority(AUTHORITIES.CREATE_BATCH_LECTURE), async (req, res) => {
+router.post("/batches/:batchId/lecture-templates", requireLectureMutate(AUTHORITIES.CREATE_BATCH_LECTURE), async (req, res) => {
     const batch = await getBatchById({ id: req.params.batchId });
     if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
+    if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
     const title = String(req.body?.title || "").trim();
     const type = String(req.body?.type || "").toUpperCase();
     if (!title || !["DAY", "WEEK"].includes(type)) {
@@ -230,7 +292,7 @@ router.get(
 
 router.patch(
     "/batches/:batchId/lecture-templates/:templateId",
-    requires_authority(AUTHORITIES.UPDATE_BATCH_LECTURE),
+    requireLectureMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
     async (req, res) => {
         const existing = await getTemplateById({ id: req.params.templateId });
         if (!existing || Number(existing.batch_id) !== Number(req.params.batchId)) {
@@ -258,7 +320,7 @@ router.patch(
 
 router.put(
     "/batches/:batchId/lecture-templates/:templateId/slots",
-    requires_authority(AUTHORITIES.UPDATE_BATCH_LECTURE),
+    requireLectureMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
     async (req, res) => {
         const existing = await getTemplateById({ id: req.params.templateId });
         if (!existing || Number(existing.batch_id) !== Number(req.params.batchId)) {
@@ -275,7 +337,7 @@ router.put(
 
 router.delete(
     "/batches/:batchId/lecture-templates/:templateId",
-    requires_authority(AUTHORITIES.DELETE_BATCH_LECTURE),
+    requireLectureMutate(AUTHORITIES.DELETE_BATCH_LECTURE),
     async (req, res) => {
         const existing = await getTemplateById({ id: req.params.templateId });
         if (!existing || Number(existing.batch_id) !== Number(req.params.batchId)) {
@@ -289,7 +351,7 @@ router.delete(
 
 router.post(
     "/batches/:batchId/lecture-templates/:templateId/apply",
-    requires_authority(AUTHORITIES.CREATE_BATCH_LECTURE),
+    requireLectureMutate(AUTHORITIES.CREATE_BATCH_LECTURE),
     async (req, res) => {
         const batch = await getBatchById({ id: req.params.batchId });
         if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
@@ -406,6 +468,7 @@ router.get(
     async (req, res) => {
         const batch = await getBatchById({ id: req.params.batchId });
         if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
+        if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
         const lectures = await getLecturesByBatchId({
             batch_id: req.params.batchId,
             from: req.query.from || null,
@@ -423,11 +486,12 @@ router.get(
         if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
             return res.status(400).json({ error: "Lecture Not Exist" });
         }
+        if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
         return res.status(200).json(await buildLectureDetail(lecture, { includeAllHw: true }));
     },
 );
 
-router.post("/batches/:batchId/lectures", requires_authority(AUTHORITIES.CREATE_BATCH_LECTURE), async (req, res) => {
+router.post("/batches/:batchId/lectures", requireLectureMutate(AUTHORITIES.CREATE_BATCH_LECTURE), async (req, res) => {
     const batch = await getBatchById({ id: req.params.batchId });
     if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
 
@@ -471,6 +535,9 @@ router.post("/batches/:batchId/lectures", requires_authority(AUTHORITIES.CREATE_
         subject: subjectTitle,
         subject_id: Number(validatedRequestBody.subject_id),
         teacher_id: Number(validatedRequestBody.teacher_id),
+        external_teacher_name: req.body?.external_teacher_name,
+        external_teacher_topic: req.body?.external_teacher_topic,
+        external_teacher_topic_taught: req.body?.external_teacher_topic_taught,
         created_by: req.user?.id,
     });
     if (!id) {
@@ -496,7 +563,7 @@ router.post("/batches/:batchId/lectures", requires_authority(AUTHORITIES.CREATE_
 
 router.patch(
     "/batches/:batchId/lectures/:lectureId",
-    requires_authority(AUTHORITIES.UPDATE_BATCH_LECTURE),
+    requireLectureMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
     async (req, res) => {
         const lecture = await getLectureById({ id: req.params.lectureId });
         if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
@@ -541,6 +608,18 @@ router.patch(
             subject: subjectTitle,
             subject_id: Number(validatedRequestBody.subject_id),
             teacher_id: Number(validatedRequestBody.teacher_id),
+            external_teacher_name:
+                req.body?.external_teacher_name !== undefined
+                    ? req.body.external_teacher_name
+                    : lecture.external_teacher_name,
+            external_teacher_topic:
+                req.body?.external_teacher_topic !== undefined
+                    ? req.body.external_teacher_topic
+                    : lecture.external_teacher_topic,
+            external_teacher_topic_taught:
+                req.body?.external_teacher_topic_taught !== undefined
+                    ? req.body.external_teacher_topic_taught
+                    : lecture.external_teacher_topic_taught,
             updated_by: req.user?.id,
         });
         if (!ok) return res.status(400).json({ error: "Failed To Update Lecture" });
@@ -564,7 +643,7 @@ router.patch(
 
 router.delete(
     "/batches/:batchId/lectures/:lectureId",
-    requires_authority(AUTHORITIES.DELETE_BATCH_LECTURE),
+    requireLectureMutate(AUTHORITIES.DELETE_BATCH_LECTURE),
     async (req, res) => {
         const lecture = await getLectureById({ id: req.params.lectureId });
         if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
@@ -583,7 +662,7 @@ router.patch("/batches/:batchId/lectures/:lectureId/delivery", async (req, res) 
     if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
-    if (!canManageDelivery(req, lecture)) {
+    if (!(await canManageDelivery(req, lecture))) {
         return res.status(403).json({ error: "You Don't have authority to update lecture delivery" });
     }
 
@@ -629,8 +708,9 @@ router.get("/batches/:batchId/lectures/:lectureId/homeworks", async (req, res) =
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
     if (
-        !canManageHomework(req, lecture) &&
-        !hasRequiredAuthority(req.user?.authorities, AUTHORITIES.USE_PAGE_BATCH_SCHEDULE)
+        !(await canManageHomework(req, lecture)) &&
+        !hasRequiredAuthority(req.user?.authorities, AUTHORITIES.USE_PAGE_BATCH_SCHEDULE) &&
+        !(await userControlsBatch(req, lecture.batch_id))
     ) {
         return res.status(403).json({ error: "You Don't have authority to view homework" });
     }
@@ -643,7 +723,7 @@ router.post("/batches/:batchId/lectures/:lectureId/homeworks", async (req, res) 
     if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
-    if (!canManageHomework(req, lecture)) {
+    if (!(await canManageHomework(req, lecture))) {
         return res.status(403).json({ error: "You Don't have authority to manage homework" });
     }
     const work_text = String(req.body?.work_text || "").trim();
@@ -652,10 +732,15 @@ router.post("/batches/:batchId/lectures/:lectureId/homeworks", async (req, res) 
         req.body?.tentative_minutes == null || req.body?.tentative_minutes === ""
             ? null
             : Number(req.body.tentative_minutes);
+    const dueParsed = parseDueDate(req.body?.due_date);
+    if (dueParsed === undefined) {
+        return res.status(400).json({ error: "due_date must be YYYY-MM-DD" });
+    }
     const homework_id = await addHomework({
         lecture_id: lecture.id,
         work_text,
         tentative_minutes: Number.isFinite(tentative_minutes) ? tentative_minutes : null,
+        due_date: dueParsed,
         created_by: req.user?.id,
     });
     if (!homework_id) return res.status(400).json({ error: "Failed To Add Homework" });
@@ -688,7 +773,7 @@ router.put("/batches/:batchId/lectures/:lectureId/homeworks/:homeworkId/status",
     if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
-    if (!canManageHomework(req, lecture)) {
+    if (!(await canManageHomework(req, lecture))) {
         return res.status(403).json({ error: "You Don't have authority to manage homework" });
     }
     const homework = await getHomeworkById({ id: req.params.homeworkId });
@@ -738,7 +823,7 @@ router.put("/batches/:batchId/lectures/:lectureId/homework-status", async (req, 
     if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
-    if (!canManageHomework(req, lecture)) {
+    if (!(await canManageHomework(req, lecture))) {
         return res.status(403).json({ error: "You Don't have authority to manage homework" });
     }
 
@@ -788,7 +873,11 @@ router.get("/batches/:batchId/lectures/:lectureId/punishments", async (req, res)
     if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
-    if (!canManagePunishment(req, lecture) && !hasRequiredAuthority(req.user?.authorities, AUTHORITIES.USE_PAGE_BATCH_SCHEDULE)) {
+    if (
+        !(await canManagePunishment(req, lecture)) &&
+        !hasRequiredAuthority(req.user?.authorities, AUTHORITIES.USE_PAGE_BATCH_SCHEDULE) &&
+        !(await userControlsBatch(req, lecture.batch_id))
+    ) {
         return res.status(403).json({ error: "You Don't have authority to view punishments" });
     }
     return res.status(200).json(await getPunishmentsByLectureId({ lecture_id: lecture.id }));
@@ -799,13 +888,27 @@ router.post("/batches/:batchId/lectures/:lectureId/punishments", async (req, res
     if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
-    if (!canManagePunishment(req, lecture)) {
+    if (!(await canManagePunishment(req, lecture))) {
         return res.status(403).json({ error: "You Don't have authority to add punishments" });
+    }
+
+    const sharedDue = parseDueDate(
+        req.body?.due_date != null ? req.body.due_date : req.body?.punishments?.[0]?.due_date,
+    );
+    if (sharedDue === undefined) {
+        return res.status(400).json({ error: "due_date must be YYYY-MM-DD" });
     }
 
     const entries = Array.isArray(req.body?.punishments)
         ? req.body.punishments
-        : [{ user_id: req.body.user_id, work_text: req.body.work_text, tentative_minutes: req.body.tentative_minutes }];
+        : [
+              {
+                  user_id: req.body.user_id,
+                  work_text: req.body.work_text,
+                  tentative_minutes: req.body.tentative_minutes,
+                  due_date: req.body.due_date,
+              },
+          ];
 
     const students = await getUsersByBatchId({ batch_id: lecture.batch_id });
     const activeIds = new Set((students || []).filter((s) => !s.is_left).map((s) => Number(s.user_id)));
@@ -820,11 +923,16 @@ router.post("/batches/:batchId/lectures/:lectureId/punishments", async (req, res
         if (!activeIds.has(user_id)) {
             return res.status(400).json({ error: `User ${user_id} is not an active batch student` });
         }
+        const entryDue = entry.due_date !== undefined ? parseDueDate(entry.due_date) : sharedDue;
+        if (entryDue === undefined) {
+            return res.status(400).json({ error: "due_date must be YYYY-MM-DD" });
+        }
         const id = await addPunishment({
             lecture_id: lecture.id,
             user_id,
             work_text,
             tentative_minutes: entry.tentative_minutes != null ? Number(entry.tentative_minutes) : null,
+            due_date: entryDue,
             created_by: req.user?.id,
         });
         if (id) created.push(await getPunishmentById({ id }));
@@ -838,7 +946,7 @@ router.patch("/batches/:batchId/lectures/:lectureId/punishments/:punishmentId", 
     if (!lecture || Number(lecture.batch_id) !== Number(req.params.batchId)) {
         return res.status(400).json({ error: "Lecture Not Exist" });
     }
-    if (!canManagePunishment(req, lecture)) {
+    if (!(await canManagePunishment(req, lecture))) {
         return res.status(403).json({ error: "You Don't have authority to update punishments" });
     }
     const existing = await getPunishmentById({ id: req.params.punishmentId });
@@ -851,6 +959,14 @@ router.patch("/batches/:batchId/lectures/:lectureId/punishments/:punishmentId", 
         return res.status(400).json({ error: "Invalid punishment status" });
     }
 
+    let due_date = undefined;
+    if (req.body.due_date !== undefined) {
+        due_date = parseDueDate(req.body.due_date);
+        if (due_date === undefined) {
+            return res.status(400).json({ error: "due_date must be YYYY-MM-DD" });
+        }
+    }
+
     const ok = await updatePunishmentById({
         id: existing.id,
         work_text: req.body.work_text !== undefined ? String(req.body.work_text).trim() : undefined,
@@ -860,6 +976,7 @@ router.patch("/batches/:batchId/lectures/:lectureId/punishments/:punishmentId", 
                     ? null
                     : Number(req.body.tentative_minutes)
                 : undefined,
+        due_date,
         status,
         teacher_note:
             req.body.teacher_note !== undefined
@@ -896,7 +1013,12 @@ router.get("/mine", async (req, res) => {
 router.get("/punishments", async (req, res) => {
     const hasManage = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.MANAGE_BATCH_LECTURE_PUNISHMENT);
     const hasPage = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.USE_PAGE_BATCH_SCHEDULE);
-    const teacherOnly = !hasManage && !hasPage;
+    const isAdmin = canSeeAllScheduleBatches(req);
+    const controlledIds =
+        !isAdmin && hasPage && !hasManage
+            ? await getControlledBatchIdsByUserId({ user_id: req.user.id })
+            : [];
+    const teacherOnly = !hasManage && !hasPage && !isAdmin;
 
     const parseOptionalId = (raw) => {
         if (raw == null || raw === "" || raw === "null" || raw === "undefined") return null;
@@ -905,18 +1027,39 @@ router.get("/punishments", async (req, res) => {
     };
     const statusRaw = req.query.status != null ? String(req.query.status).trim().toUpperCase() : "";
     const status = ["PENDING", "DONE", "NOT_DONE"].includes(statusRaw) ? statusRaw : null;
+    const batchFilter = parseOptionalId(req.query.batch_id);
 
-    const rows = await getPunishmentsFiltered({
-        teacher_id: teacherOnly
-            ? req.user.id
-            : parseOptionalId(req.query.teacher_id),
-        batch_id: parseOptionalId(req.query.batch_id),
-        status,
-    });
-
+    let rows;
     if (teacherOnly) {
+        rows = await getPunishmentsFiltered({
+            teacher_id: req.user.id,
+            batch_id: batchFilter,
+            status,
+        });
         return res.status(200).json(rows.filter((row) => Number(row.teacher_id) === Number(req.user.id)));
     }
+
+    if (isAdmin || hasManage) {
+        rows = await getPunishmentsFiltered({
+            teacher_id: parseOptionalId(req.query.teacher_id),
+            batch_id: batchFilter,
+            status,
+        });
+        return res.status(200).json(rows);
+    }
+
+    // Controller (page auth): only controlled batches
+    if (!controlledIds.length) {
+        return res.status(200).json([]);
+    }
+    if (batchFilter != null && !controlledIds.includes(batchFilter)) {
+        return res.status(403).json({ error: "You Don't have access to this batch schedule" });
+    }
+    rows = await getPunishmentsFiltered({
+        batch_id: batchFilter,
+        batch_ids: batchFilter != null ? null : controlledIds,
+        status,
+    });
     return res.status(200).json(rows);
 });
 
@@ -924,6 +1067,8 @@ router.get("/batches/:batchId/students", async (req, res) => {
     const batch = await getBatchById({ id: req.params.batchId });
     if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
     const canView =
+        canSeeAllScheduleBatches(req) ||
+        (await userControlsBatch(req, req.params.batchId)) ||
         hasRequiredAuthority(req.user?.authorities, AUTHORITIES.USE_PAGE_BATCH_SCHEDULE) ||
         hasRequiredAuthority(req.user?.authorities, AUTHORITIES.MANAGE_BATCH_LECTURE_HOMEWORK) ||
         hasRequiredAuthority(req.user?.authorities, AUTHORITIES.MANAGE_BATCH_LECTURE_PUNISHMENT) ||

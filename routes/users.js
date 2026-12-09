@@ -65,9 +65,12 @@ const {
     getLecturesByBatchId,
     getLectureById,
     getHomeworksByLectureId,
+    getHomeworkById,
     getHwStatusByLectureId,
     getHwStatusByLectureAndUser,
     getHwHistoryByLectureAndUser,
+    addHwHistory,
+    updateHwStudentSubmission,
     getPunishmentsByLectureId,
     getPunishmentsFiltered,
     getPunishmentById,
@@ -764,6 +767,66 @@ router.get("/:id/my-batch/punishments", async (req, res) => {
     if (!assertSelfOrReadUser(req, res, req.params.id)) return;
     const rows = await getPunishmentsFiltered({ user_id: Number(req.params.id) });
     return res.status(200).json(rows);
+});
+
+router.patch("/:id/my-batch/homeworks/:homeworkId", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    if (Number(req.user.id) !== Number(req.params.id)) {
+        return res.status(403).json({ error: "You Can Only Update Your Own Homework" });
+    }
+    const homework = await getHomeworkById({ id: req.params.homeworkId });
+    if (!homework) return res.status(404).json({ error: "Homework Not Found" });
+    const lecture = await getLectureById({ id: homework.lecture_id });
+    if (!lecture) return res.status(404).json({ error: "Lecture Not Found" });
+    const inBatch = await isUserInBatch({ batch_id: lecture.batch_id, user_id: req.params.id });
+    if (!inBatch) return res.status(403).json({ error: "User Not In Batch" });
+
+    let statusRow = await getHwStatusByLectureAndUser({
+        lecture_id: lecture.id,
+        user_id: req.params.id,
+        homework_id: homework.id,
+    });
+    if (!statusRow) {
+        return res.status(404).json({ error: "Homework Not Assigned To You" });
+    }
+
+    const attachment_url =
+        req.body.attachment_url !== undefined ? req.body.attachment_url : undefined;
+    const student_comment =
+        req.body.student_comment !== undefined ? req.body.student_comment : undefined;
+    if (attachment_url === undefined && student_comment === undefined) {
+        return res.status(400).json({ error: "attachment_url or student_comment required" });
+    }
+
+    const ok = await updateHwStudentSubmission({
+        homework_id: homework.id,
+        user_id: req.params.id,
+        attachment_url,
+        student_comment,
+        updated_by: req.user?.id,
+    });
+    if (!ok) return res.status(400).json({ error: "Failed To Update Homework" });
+
+    await addHwHistory({
+        lecture_id: lecture.id,
+        homework_id: homework.id,
+        user_id: req.params.id,
+        status: statusRow.status || "PENDING",
+        comment:
+            attachment_url !== undefined
+                ? "PDF uploaded"
+                : student_comment != null
+                  ? String(student_comment).slice(0, 200)
+                  : "Homework updated",
+        created_by: req.user?.id,
+    });
+
+    statusRow = await getHwStatusByLectureAndUser({
+        lecture_id: lecture.id,
+        user_id: req.params.id,
+        homework_id: homework.id,
+    });
+    return res.status(200).json({ ...homework, my_status: statusRow });
 });
 
 router.patch("/:id/my-batch/punishments/:punishmentId", async (req, res) => {

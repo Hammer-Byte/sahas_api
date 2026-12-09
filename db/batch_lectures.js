@@ -2,6 +2,7 @@ const { executeSQLQueryParameterized, executeSQLQueryRaw } = require("../libs/db
 const { logger } = require("sahas_utils");
 
 let lectureSubjectIdReady = false;
+let externalTeacherSchemaReady = false;
 let homeworkSchemaReady = false;
 
 async function ensureLectureSubjectIdColumn() {
@@ -23,6 +24,42 @@ async function ensureLectureSubjectIdColumn() {
     return true;
 }
 
+async function ensureExternalTeacherColumns() {
+    if (externalTeacherSchemaReady) return true;
+    const columns = [
+        ["external_teacher_name", "VARCHAR(128) NULL"],
+        ["external_teacher_topic", "TEXT NULL"],
+        ["external_teacher_topic_taught", "TEXT NULL"],
+    ];
+    for (const [name, def] of columns) {
+        try {
+            await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURES ADD COLUMN ${name} ${def}`);
+        } catch (error) {
+            const message = String(error?.message || error || "");
+            if (!/Duplicate column name/i.test(message)) {
+                logger.error(`ensureExternalTeacherColumns ${name}: ${error}`);
+            }
+        }
+    }
+    externalTeacherSchemaReady = true;
+    return true;
+}
+
+function normalizeExternalText(value, { maxLen = null } = {}) {
+    if (value == null) return null;
+    let text = String(value).trim();
+    if (!text) return null;
+    if (maxLen != null && text.length > maxLen) text = text.slice(0, maxLen);
+    return text;
+}
+
+function parseDueDate(value) {
+    if (value == null || value === "") return null;
+    const raw = String(value).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return undefined; // invalid
+    return raw;
+}
+
 async function ensureHomeworkSchema() {
     if (homeworkSchemaReady) return true;
     try {
@@ -32,6 +69,7 @@ async function ensureHomeworkSchema() {
                 lecture_id INT NOT NULL,
                 work_text TEXT NOT NULL,
                 tentative_minutes INT NULL,
+                due_date DATE NULL,
                 created_by INT NULL,
                 updated_by INT NULL,
                 created_on DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -43,11 +81,35 @@ async function ensureHomeworkSchema() {
         logger.error(`ensureHomeworkSchema create homeworks: ${error}`);
     }
     try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_HOMEWORKS ADD COLUMN due_date DATE NULL`);
+    } catch (error) {
+        const message = String(error?.message || error || "");
+        if (!/Duplicate column name/i.test(message)) {
+            logger.error(`ensureHomeworkSchema due_date: ${error}`);
+        }
+    }
+    try {
         await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_HW_STATUS ADD COLUMN homework_id INT NULL`);
     } catch (error) {
         const message = String(error?.message || error || "");
         if (!/Duplicate column name/i.test(message)) {
             logger.error(`ensureHomeworkSchema status col: ${error}`);
+        }
+    }
+    try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_HW_STATUS ADD COLUMN attachment_url VARCHAR(512) NULL`);
+    } catch (error) {
+        const message = String(error?.message || error || "");
+        if (!/Duplicate column name/i.test(message)) {
+            logger.error(`ensureHomeworkSchema attachment_url: ${error}`);
+        }
+    }
+    try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_HW_STATUS ADD COLUMN student_comment TEXT NULL`);
+    } catch (error) {
+        const message = String(error?.message || error || "");
+        if (!/Duplicate column name/i.test(message)) {
+            logger.error(`ensureHomeworkSchema student_comment: ${error}`);
         }
     }
     try {
@@ -132,6 +194,10 @@ const LECTURE_SELECT = `SELECT BATCH_LECTURES.*,
      LEFT JOIN USERS TEACHER ON TEACHER.id = BATCH_LECTURES.teacher_id
      LEFT JOIN SUBJECTS ON SUBJECTS.id = BATCH_LECTURES.subject_id`;
 
+function ensureLectureReadSchema() {
+    return ensureLectureSubjectIdColumn().then(() => ensureExternalTeacherColumns());
+}
+
 function getLecturesByBatchId({ batch_id, from = null, to = null }) {
     const params = [batch_id];
     let where = "BATCH_LECTURES.batch_id = ?";
@@ -143,7 +209,7 @@ function getLecturesByBatchId({ batch_id, from = null, to = null }) {
         where += " AND BATCH_LECTURES.lecture_date <= ?";
         params.push(to);
     }
-    return ensureLectureSubjectIdColumn()
+    return ensureLectureReadSchema()
         .then(() =>
             executeSQLQueryParameterized(
                 `${LECTURE_SELECT}
@@ -159,7 +225,7 @@ function getLecturesByBatchId({ batch_id, from = null, to = null }) {
 }
 
 function getLectureById({ id }) {
-    return ensureLectureSubjectIdColumn()
+    return ensureLectureReadSchema()
         .then(() => executeSQLQueryParameterized(`${LECTURE_SELECT} WHERE BATCH_LECTURES.id = ?`, [id]))
         .then((rows) => (rows?.length ? rows[0] : null))
         .catch((error) => {
@@ -184,7 +250,7 @@ function getLecturesByTeacherId({ teacher_id, from = null, to = null, date = nul
             params.push(to);
         }
     }
-    return ensureLectureSubjectIdColumn()
+    return ensureLectureReadSchema()
         .then(() =>
             executeSQLQueryParameterized(
                 `${LECTURE_SELECT}
@@ -202,7 +268,7 @@ function getLecturesByTeacherId({ teacher_id, from = null, to = null, date = nul
 function getLecturesByBatchIdsAndDate({ batch_ids = [], date }) {
     if (!batch_ids?.length || !date) return Promise.resolve([]);
     const placeholders = batch_ids.map(() => "?").join(",");
-    return ensureLectureSubjectIdColumn()
+    return ensureLectureReadSchema()
         .then(() =>
             executeSQLQueryParameterized(
                 `${LECTURE_SELECT}
@@ -254,14 +320,20 @@ function addLecture({
     teacher_id,
     status = "PLANNED",
     change_reason = null,
+    external_teacher_name = null,
+    external_teacher_topic = null,
+    external_teacher_topic_taught = null,
     created_by = null,
 }) {
     return ensureLectureSubjectIdColumn()
+        .then(() => ensureExternalTeacherColumns())
         .then(() =>
             executeSQLQueryParameterized(
                 `INSERT INTO BATCH_LECTURES
-                    (batch_id, lecture_date, lecture_number, start_time, end_time, subject, subject_id, teacher_id, status, change_reason, created_by, updated_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    (batch_id, lecture_date, lecture_number, start_time, end_time, subject, subject_id, teacher_id,
+                     status, change_reason, external_teacher_name, external_teacher_topic, external_teacher_topic_taught,
+                     created_by, updated_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     batch_id,
                     lecture_date,
@@ -273,6 +345,9 @@ function addLecture({
                     teacher_id,
                     status,
                     change_reason,
+                    normalizeExternalText(external_teacher_name, { maxLen: 128 }),
+                    normalizeExternalText(external_teacher_topic),
+                    normalizeExternalText(external_teacher_topic_taught),
                     created_by,
                     created_by,
                 ],
@@ -294,15 +369,33 @@ function updateLecturePlanById({
     subject,
     subject_id = null,
     teacher_id,
+    external_teacher_name = null,
+    external_teacher_topic = null,
+    external_teacher_topic_taught = null,
     updated_by = null,
 }) {
     return ensureLectureSubjectIdColumn()
+        .then(() => ensureExternalTeacherColumns())
         .then(() =>
             executeSQLQueryParameterized(
                 `UPDATE BATCH_LECTURES
-                 SET lecture_date=?, lecture_number=?, start_time=?, end_time=?, subject=?, subject_id=?, teacher_id=?, updated_by=?
+                 SET lecture_date=?, lecture_number=?, start_time=?, end_time=?, subject=?, subject_id=?, teacher_id=?,
+                     external_teacher_name=?, external_teacher_topic=?, external_teacher_topic_taught=?, updated_by=?
                  WHERE id=?`,
-                [lecture_date, lecture_number, start_time, end_time, subject, subject_id || null, teacher_id, updated_by, id],
+                [
+                    lecture_date,
+                    lecture_number,
+                    start_time,
+                    end_time,
+                    subject,
+                    subject_id || null,
+                    teacher_id,
+                    normalizeExternalText(external_teacher_name, { maxLen: 128 }),
+                    normalizeExternalText(external_teacher_topic),
+                    normalizeExternalText(external_teacher_topic_taught),
+                    updated_by,
+                    id,
+                ],
             ),
         )
         .then(() => true)
@@ -367,13 +460,13 @@ function getHomeworkById({ id }) {
         });
 }
 
-function addHomework({ lecture_id, work_text, tentative_minutes = null, created_by = null }) {
+function addHomework({ lecture_id, work_text, tentative_minutes = null, due_date = null, created_by = null }) {
     return ensureHomeworkSchema()
         .then(() =>
             executeSQLQueryParameterized(
-                `INSERT INTO BATCH_LECTURE_HOMEWORKS (lecture_id, work_text, tentative_minutes, created_by, updated_by)
-                 VALUES (?, ?, ?, ?, ?)`,
-                [lecture_id, work_text, tentative_minutes, created_by, created_by],
+                `INSERT INTO BATCH_LECTURE_HOMEWORKS (lecture_id, work_text, tentative_minutes, due_date, created_by, updated_by)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                [lecture_id, work_text, tentative_minutes, due_date, created_by, created_by],
             ),
         )
         .then((result) => result?.insertId || false)
@@ -381,6 +474,40 @@ function addHomework({ lecture_id, work_text, tentative_minutes = null, created_
             logger.error(`addHomework: ${error}`);
             return false;
         });
+}
+
+function updateHwStudentSubmission({
+    homework_id,
+    user_id,
+    attachment_url = undefined,
+    student_comment = undefined,
+    updated_by = null,
+}) {
+    return ensureHomeworkSchema().then(() => {
+        const sets = [];
+        const params = [];
+        if (attachment_url !== undefined) {
+            sets.push("attachment_url=?");
+            params.push(attachment_url);
+        }
+        if (student_comment !== undefined) {
+            sets.push("student_comment=?");
+            params.push(student_comment);
+        }
+        if (!sets.length) return false;
+        sets.push("updated_by=?");
+        params.push(updated_by);
+        params.push(homework_id, user_id);
+        return executeSQLQueryParameterized(
+            `UPDATE BATCH_LECTURE_HW_STATUS SET ${sets.join(", ")} WHERE homework_id=? AND user_id=?`,
+            params,
+        )
+            .then((result) => (result?.affectedRows || 0) > 0)
+            .catch((error) => {
+                logger.error(`updateHwStudentSubmission: ${error}`);
+                return false;
+            });
+    });
 }
 
 function getHwStatusByLectureId({ lecture_id, homework_id = null }) {
@@ -516,14 +643,26 @@ async function ensurePendingHwForActiveStudents({ lecture_id, batch_id, homework
     }
 }
 
+let punishmentSchemaReady = false;
+
 async function ensurePunishmentSchema() {
+    if (punishmentSchemaReady) return true;
     try {
         await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_PUNISHMENTS ADD COLUMN teacher_note TEXT NULL`);
     } catch (error) {
-        if (!String(error?.message || error).includes("Duplicate column")) {
-            // column may already exist
+        if (!/Duplicate column name/i.test(String(error?.message || error || ""))) {
+            // ignore
         }
     }
+    try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_PUNISHMENTS ADD COLUMN due_date DATE NULL`);
+    } catch (error) {
+        if (!/Duplicate column name/i.test(String(error?.message || error || ""))) {
+            logger.error(`ensurePunishmentSchema due_date: ${error}`);
+        }
+    }
+    punishmentSchemaReady = true;
+    return true;
 }
 
 function getPunishmentsByLectureId({ lecture_id }) {
@@ -573,7 +712,13 @@ function getPunishmentById({ id }) {
         });
 }
 
-function getPunishmentsFiltered({ teacher_id = null, batch_id = null, status = null, user_id = null }) {
+function getPunishmentsFiltered({
+    teacher_id = null,
+    batch_id = null,
+    batch_ids = null,
+    status = null,
+    user_id = null,
+}) {
     const params = [];
     const where = [];
     if (teacher_id != null) {
@@ -584,6 +729,10 @@ function getPunishmentsFiltered({ teacher_id = null, batch_id = null, status = n
         where.push("BATCH_LECTURES.batch_id = ?");
         params.push(batch_id);
     }
+    if (Array.isArray(batch_ids) && batch_ids.length) {
+        where.push(`BATCH_LECTURES.batch_id IN (${batch_ids.map(() => "?").join(",")})`);
+        params.push(...batch_ids.map((id) => Number(id)));
+    }
     if (status) {
         where.push("BATCH_LECTURE_PUNISHMENTS.status = ?");
         params.push(status);
@@ -593,7 +742,8 @@ function getPunishmentsFiltered({ teacher_id = null, batch_id = null, status = n
         params.push(user_id);
     }
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    return executeSQLQueryParameterized(
+    return ensurePunishmentSchema().then(() =>
+        executeSQLQueryParameterized(
         `SELECT BATCH_LECTURE_PUNISHMENTS.*,
                 USERS.full_name,
                 BATCH_LECTURES.batch_id,
@@ -612,7 +762,8 @@ function getPunishmentsFiltered({ teacher_id = null, batch_id = null, status = n
          LEFT JOIN USERS TEACHER ON TEACHER.id = BATCH_LECTURES.teacher_id
          ${whereSql}
          ORDER BY BATCH_LECTURES.lecture_date DESC, BATCH_LECTURE_PUNISHMENTS.created_on DESC`,
-        params,
+            params,
+        ),
     ).catch((error) => {
         logger.error(`getPunishmentsFiltered: ${error}`);
         return [];
@@ -624,15 +775,19 @@ function addPunishment({
     user_id,
     work_text,
     tentative_minutes = null,
+    due_date = null,
     status = "PENDING",
     created_by = null,
 }) {
-    return executeSQLQueryParameterized(
-        `INSERT INTO BATCH_LECTURE_PUNISHMENTS
-            (lecture_id, user_id, work_text, tentative_minutes, status, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [lecture_id, user_id, work_text, tentative_minutes, status, created_by, created_by],
-    )
+    return ensurePunishmentSchema()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `INSERT INTO BATCH_LECTURE_PUNISHMENTS
+                    (lecture_id, user_id, work_text, tentative_minutes, due_date, status, created_by, updated_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                [lecture_id, user_id, work_text, tentative_minutes, due_date, status, created_by, created_by],
+            ),
+        )
         .then((result) => result?.insertId || false)
         .catch((error) => {
             logger.error(`addPunishment: ${error}`);
@@ -644,6 +799,7 @@ function updatePunishmentById({
     id,
     work_text = undefined,
     tentative_minutes = undefined,
+    due_date = undefined,
     status = undefined,
     teacher_note = undefined,
     student_comment = undefined,
@@ -651,42 +807,46 @@ function updatePunishmentById({
     updated_by = null,
 }) {
     return ensurePunishmentSchema().then(() => {
-    const sets = [];
-    const params = [];
-    if (work_text !== undefined) {
-        sets.push("work_text=?");
-        params.push(work_text);
-    }
-    if (tentative_minutes !== undefined) {
-        sets.push("tentative_minutes=?");
-        params.push(tentative_minutes);
-    }
-    if (status !== undefined) {
-        sets.push("status=?");
-        params.push(status);
-    }
-    if (teacher_note !== undefined) {
-        sets.push("teacher_note=?");
-        params.push(teacher_note);
-    }
-    if (student_comment !== undefined) {
-        sets.push("student_comment=?");
-        params.push(student_comment);
-    }
-    if (attachment_url !== undefined) {
-        sets.push("attachment_url=?");
-        params.push(attachment_url);
-    }
-    sets.push("updated_by=?");
-    params.push(updated_by);
-    params.push(id);
-    if (sets.length <= 1) return false;
-    return executeSQLQueryParameterized(`UPDATE BATCH_LECTURE_PUNISHMENTS SET ${sets.join(", ")} WHERE id=?`, params)
-        .then(() => true)
-        .catch((error) => {
-            logger.error(`updatePunishmentById: ${error}`);
-            return false;
-        });
+        const sets = [];
+        const params = [];
+        if (work_text !== undefined) {
+            sets.push("work_text=?");
+            params.push(work_text);
+        }
+        if (tentative_minutes !== undefined) {
+            sets.push("tentative_minutes=?");
+            params.push(tentative_minutes);
+        }
+        if (due_date !== undefined) {
+            sets.push("due_date=?");
+            params.push(due_date);
+        }
+        if (status !== undefined) {
+            sets.push("status=?");
+            params.push(status);
+        }
+        if (teacher_note !== undefined) {
+            sets.push("teacher_note=?");
+            params.push(teacher_note);
+        }
+        if (student_comment !== undefined) {
+            sets.push("student_comment=?");
+            params.push(student_comment);
+        }
+        if (attachment_url !== undefined) {
+            sets.push("attachment_url=?");
+            params.push(attachment_url);
+        }
+        sets.push("updated_by=?");
+        params.push(updated_by);
+        params.push(id);
+        if (sets.length <= 1) return false;
+        return executeSQLQueryParameterized(`UPDATE BATCH_LECTURE_PUNISHMENTS SET ${sets.join(", ")} WHERE id=?`, params)
+            .then(() => true)
+            .catch((error) => {
+                logger.error(`updatePunishmentById: ${error}`);
+                return false;
+            });
     });
 }
 
@@ -709,7 +869,9 @@ function deleteHwByLectureId({ lecture_id }) {
 }
 
 module.exports = {
+    parseDueDate,
     ensureLectureSubjectIdColumn,
+    ensureExternalTeacherColumns,
     ensureHomeworkSchema,
     ensurePunishmentSchema,
     getLecturesByBatchId,
@@ -725,6 +887,7 @@ module.exports = {
     getHomeworksByLectureId,
     getHomeworkById,
     addHomework,
+    updateHwStudentSubmission,
     getHwStatusByLectureId,
     getHwStatusByLectureAndUser,
     getHwHistoryByLectureAndUser,

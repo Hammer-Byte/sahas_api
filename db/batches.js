@@ -101,6 +101,42 @@ function getBatchesByControllerUserId({ user_id }) {
         });
 }
 
+/** Batch Schedule list: controller rows only (no test-supervisor path). */
+function getBatchesControlledOnlyByUserId({ user_id, branch_id = null }) {
+    const params = [user_id];
+    let branchSql = "";
+    if (branch_id != null && branch_id !== "") {
+        branchSql = " AND BATCHES.branch_id = ?";
+        params.push(Number(branch_id));
+    }
+    return ensureBatchCourseColumn()
+        .then(() =>
+            executeSQLQueryParameterized(
+                `SELECT DISTINCT BATCHES.*, BRANCHES.title AS branch_title, COURSES.title AS course_title
+                 FROM BATCHES
+                 LEFT JOIN BRANCHES ON BATCHES.branch_id = BRANCHES.id
+                 LEFT JOIN COURSES ON COURSES.id = BATCHES.course_id
+                 WHERE BATCHES.id IN (SELECT batch_id FROM BATCH_CONTROLLERS WHERE user_id = ?)
+                 ${branchSql}
+                 ORDER BY BATCHES.id DESC`,
+                params,
+            ),
+        )
+        .catch((error) => {
+            logger.error(`getBatchesControlledOnlyByUserId: ${error}`);
+            return [];
+        });
+}
+
+function getControlledBatchIdsByUserId({ user_id }) {
+    return executeSQLQueryParameterized(`SELECT batch_id FROM BATCH_CONTROLLERS WHERE user_id = ?`, [user_id])
+        .then((rows) => (rows || []).map((row) => Number(row.batch_id)))
+        .catch((error) => {
+            logger.error(`getControlledBatchIdsByUserId: ${error}`);
+            return [];
+        });
+}
+
 function isBatchController({ batch_id, user_id }) {
     return executeSQLQueryParameterized(`SELECT id FROM BATCH_CONTROLLERS WHERE batch_id = ? AND user_id = ?`, [batch_id, user_id])
         .then((result) => result.length > 0)
@@ -564,6 +600,8 @@ module.exports = {
     getAllBatches,
     getBatchesByBranchId,
     getBatchesByControllerUserId,
+    getBatchesControlledOnlyByUserId,
+    getControlledBatchIdsByUserId,
     getBatchById,
     addBatch,
     updateBatchById,

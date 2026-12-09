@@ -5,6 +5,7 @@ const {
     getEnrollmentTransactionById,
     updateEnrollmentTransactionInvoiceById,
     getEnrollmentTransactionsForInterval,
+    getEnrollmentTransactionsForReport,
     updateEnrollmentTransactionVerificationById,
 } = require("../db/enrollment_transactions");
 const { getConfigByKey } = require("../db/configs");
@@ -70,28 +71,12 @@ router.get(
     "/report",
     validateEnrollmentTransactionsInterval,
     async (req, res) => {
-        const enrollmentTranscations = await getEnrollmentTransactionsForInterval({
+        const enrollmentTranscations = await getEnrollmentTransactionsForReport({
             start_date: getFormattedDate({ date: req.query.start_date, format: "YYYY-MM-DD HH:mm:ss" }),
             end_date: getFormattedDate({ date: req.query.end_date, format: "YYYY-MM-DD HH:mm:ss" }),
             type: getValidatedRevenueType(req.query.type),
             order_by: req.query?.order_by,
         });
-
-        for (const enrollmentTranscation of enrollmentTranscations) {
-            const courses = await getEnrollmentCoursesByEnrollmentId({ enrollment_id: enrollmentTranscation?.enrollment_id });
-
-            const user = await getUserById({ id: enrollmentTranscation?.user_id });
-
-            enrollmentTranscation.transaction_id = enrollmentTranscation?.id;
-            enrollmentTranscation.transaction_date = enrollmentTranscation?.created_on;
-            enrollmentTranscation.courses = courses.map(({title})=>title).join("-");
-            enrollmentTranscation.full_name = user?.full_name;
-            enrollmentTranscation.user_id = user?.id;
-            enrollmentTranscation.email = user?.email;
-            enrollmentTranscation.phone = user?.phone;
-
-
-        }
 
         await requestService({
             requestServiceName: process.env.SERVICE_MEDIA,
@@ -104,21 +89,22 @@ router.get(
             },
             onResponseReceieved: (generatedEnrollmentTranscations, responseCode) => {
                 if (generatedEnrollmentTranscations?.cdn_url && responseCode === 201) {
-                    logger.success(`Enrollment Transcations Sheet Generated !`)
+                    logger.success(`Enrollment Transcations Sheet Generated !`);
                     return res.status(200).json(generatedEnrollmentTranscations);
+                } else {
+                    logger.error(
+                        `Failed To Generate Enrollment Transcations - Media Responded With ${JSON.stringify(generatedEnrollmentTranscations)} - ${responseCode}`,
+                    );
+                    return res.status(400).json({ error: "Failed To Generate Enrollment Transcations" });
                 }
-                else {
-                    logger.error(`Failed To Generate Enrollment Transcations - Media Responded With ${JSON.stringify(generatedEnrollmentTranscations)} - ${responseCode}`)
-                    return res.status(400).json({error: "Failed To Generate Enrollment Transcations"});
-
+            },
+            onRequestFailure: (error) => {
+                logger.error(`Failed To Generate Enrollment Transcations - Media Unavailable - ${error}`);
+                if (!res.headersSent) {
+                    return res.status(502).json({ error: "Failed To Generate Enrollment Transcations" });
                 }
-                
             },
         });
-
-
-        
-
     },
 );
 

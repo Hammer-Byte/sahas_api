@@ -2,7 +2,7 @@ const libExpress = require("express");
 const { validateRequestBody, logger } = require("sahas_utils");
 const { AUTHORITIES } = require("../constants");
 const requires_authority = require("../middlewares/requires_authority");
-const { getBatchesByUserId } = require("../db/batches");
+const { getBatchesByUserId, getUserAttendanceByBatchIdsAndDate } = require("../db/batches");
 const {
     getBatchSchedulesByBatchIdsAndWeekday,
     getBatchSchedulesByEventHandlerAndWeekday,
@@ -138,6 +138,37 @@ function dayBounds(dateStr) {
         day_start: `${dateStr} 00:00:00`,
         day_end: `${dateStr} 23:59:59`,
     };
+}
+
+function pushLectureEvent(events, seen, lecture, dateStr) {
+    const startTime = toTimeString(lecture.start_time);
+    const endTime = toTimeString(lecture.end_time);
+    if (!startTime || !endTime) return;
+
+    const key = `lecture:${lecture.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    events.push({
+        id: key,
+        type: "BATCH_LECTURE",
+        title: lecture.subject || lecture.batch_title || "Lecture",
+        description: lecture.topic_taught || lecture.change_reason || null,
+        start_at: `${dateStr} ${startTime.slice(0, 5)}`,
+        end_at: `${dateStr} ${endTime.slice(0, 5)}`,
+        cancelled: String(lecture.status || "").toUpperCase() === "CANCELLED",
+        batch_id: lecture.batch_id,
+        batch_title: lecture.batch_title,
+        branch_id: lecture.branch_id || null,
+        branch_title: lecture.branch_title || null,
+        subject: lecture.subject || null,
+        event_handler: lecture.teacher_id || null,
+        event_handler_name: lecture.teacher_name || null,
+        lecture_id: lecture.id,
+        lecture_number: lecture.lecture_number,
+        status: lecture.status,
+        editable: false,
+    });
 }
 
 function pushScheduleEvent(events, seen, schedule, dateStr) {
@@ -555,14 +586,22 @@ router.get("/summary", async (req, res) => {
     const activeBatches = memberships.filter((batch) => batch.active !== 0 && batch.active !== false);
     const batch_ids = activeBatches.map((batch) => batch.id);
 
-    const [batchSchedules, handlerSchedules, batchEvents, userEvents] = await Promise.all([
-        batch_ids.length ? getBatchSchedulesByBatchIds({ batch_ids }) : Promise.resolve([]),
-        getBatchSchedulesByEventHandler({ user_id: req.user.id }),
-        batch_ids.length
-            ? getBatchEventsForUserBatchesInRange({ batch_ids, range_start, range_end })
-            : Promise.resolve([]),
-        getUserEventsByUserIdInRange({ user_id: req.user.id, range_start, range_end }),
-    ]);
+    const { getLecturesByBatchId, getLecturesByTeacherId } = require("../db/batch_lectures");
+    const [batchSchedules, handlerSchedules, batchEvents, userEvents, membershipLectures, teacherLectures] =
+        await Promise.all([
+            batch_ids.length ? getBatchSchedulesByBatchIds({ batch_ids }) : Promise.resolve([]),
+            getBatchSchedulesByEventHandler({ user_id: req.user.id }),
+            batch_ids.length
+                ? getBatchEventsForUserBatchesInRange({ batch_ids, range_start, range_end })
+                : Promise.resolve([]),
+            getUserEventsByUserIdInRange({ user_id: req.user.id, range_start, range_end }),
+            batch_ids.length
+                ? Promise.all(batch_ids.map((batch_id) => getLecturesByBatchId({ batch_id, from: fromStr, to: toStr }))).then(
+                      (groups) => groups.flat(),
+                  )
+                : Promise.resolve([]),
+            getLecturesByTeacherId({ teacher_id: req.user.id, from: fromStr, to: toStr }),
+        ]);
 
     const schedulesByWeekday = new Map();
     const seenScheduleKeys = new Set();
@@ -604,6 +643,16 @@ router.get("/summary", async (req, res) => {
         });
     }
 
+    const seenLectureIds = new Set();
+    for (const lecture of [...membershipLectures, ...teacherLectures]) {
+        if (!lecture?.id || seenLectureIds.has(lecture.id)) continue;
+        seenLectureIds.add(lecture.id);
+        const lectureDate = String(lecture.lecture_date || "").slice(0, 10);
+        if (lectureDate >= fromStr && lectureDate <= toStr) {
+            bumpSummary(summary, lectureDate);
+        }
+    }
+
     res.status(200).json(summary);
 });
 
@@ -627,11 +676,21 @@ router.get("/", async (req, res) => {
 
     const events = [];
     const seenSchedules = new Set();
+    const seenLectures = new Set();
+    const {
+        getLecturesByBatchIdsAndDate,
+        getLecturesByTeacherAndDate,
+    } = require("../db/batch_lectures");
 
     if (batch_ids.length) {
         const schedules = await getBatchSchedulesByBatchIdsAndWeekday({ batch_ids, weekday });
         for (const schedule of schedules) {
             pushScheduleEvent(events, seenSchedules, schedule, dateStr);
+        }
+
+        const batchLectures = await getLecturesByBatchIdsAndDate({ batch_ids, date: dateStr });
+        for (const lecture of batchLectures) {
+            pushLectureEvent(events, seenLectures, lecture, dateStr);
         }
 
         const batchEvents = await getBatchEventsForUserBatchesOnDay({ batch_ids, day_start, day_end });
@@ -664,6 +723,14 @@ router.get("/", async (req, res) => {
         pushScheduleEvent(events, seenSchedules, schedule, dateStr);
     }
 
+    const teacherLectures = await getLecturesByTeacherAndDate({
+        teacher_id: req.user.id,
+        date: dateStr,
+    });
+    for (const lecture of teacherLectures) {
+        pushLectureEvent(events, seenLectures, lecture, dateStr);
+    }
+
     const userEvents = await getUserEventsByUserIdOnDay({
         user_id: req.user.id,
         day_start,
@@ -685,6 +752,24 @@ router.get("/", async (req, res) => {
             editable: true,
             source_id: userEvent.id,
         });
+    }
+
+    // Student attendance is per batch+date — attach only when a record exists
+    const attendanceByBatch = batch_ids.length
+        ? await getUserAttendanceByBatchIdsAndDate({
+              user_id: req.user.id,
+              batch_ids,
+              attendance_date: dateStr,
+          })
+        : new Map();
+    for (const event of events) {
+        if (
+            (event.type === "BATCH_LECTURE" || event.type === "BATCH_SCHEDULE") &&
+            event.batch_id != null &&
+            attendanceByBatch.has(Number(event.batch_id))
+        ) {
+            event.attendance_status = attendanceByBatch.get(Number(event.batch_id));
+        }
     }
 
     events.sort((a, b) => String(a.start_at).localeCompare(String(b.start_at)));

@@ -101,6 +101,47 @@ function getEnrollmentTransactionsForInterval({ start_date, end_date, type, orde
 }
 
 //freeze
+function getEnrollmentTransactionsForReport({ start_date, end_date, type, order_by = "DESC" }) {
+    const params = [start_date, end_date];
+    let typeClause = "ENROLLMENT_TRANSACTIONS.type NOT IN ('SCH','DIS')";
+
+    if (type) {
+        typeClause = "ENROLLMENT_TRANSACTIONS.type = ?";
+        params.unshift(type);
+    }
+
+    return executeSQLQueryParameterized(
+        `SELECT 
+            ENROLLMENTS.user_id AS user_id,
+            USERS.full_name AS full_name,
+            USERS.phone AS phone,
+            USERS.email AS email,
+            (
+                SELECT GROUP_CONCAT(COURSES.title ORDER BY ENROLLMENT_COURSES.id SEPARATOR '-')
+                FROM ENROLLMENT_COURSES
+                LEFT JOIN COURSES ON COURSES.id = ENROLLMENT_COURSES.course_id
+                WHERE ENROLLMENT_COURSES.enrollment_id = ENROLLMENTS.id
+            ) AS courses,
+            ENROLLMENTS.handler AS handler,
+            ENROLLMENT_TRANSACTIONS.id AS transaction_id,
+            ENROLLMENT_TRANSACTIONS.created_on AS transaction_date,
+            ENROLLMENT_TRANSACTIONS.original AS original,
+            ENROLLMENT_TRANSACTIONS.cgst AS cgst,
+            ENROLLMENT_TRANSACTIONS.sgst AS sgst,
+            ENROLLMENT_TRANSACTIONS.amount AS amount,
+            ENROLLMENT_TRANSACTIONS.invoice AS invoice
+        FROM ENROLLMENT_TRANSACTIONS 
+        LEFT JOIN ENROLLMENTS 
+            ON ENROLLMENT_TRANSACTIONS.enrollment_id = ENROLLMENTS.id 
+        LEFT JOIN USERS 
+            ON ENROLLMENTS.user_id = USERS.id 
+        WHERE ${typeClause} AND ENROLLMENT_TRANSACTIONS.created_on BETWEEN ? AND ? 
+        ORDER BY ENROLLMENT_TRANSACTIONS.created_on ${order_by}`,
+        params,
+    ).catch((error) => logger.error(`getEnrollmentTransactionsForReport: ${error}`));
+}
+
+//freeze
 function updateEnrollmentTransactionVerificationById({ manually_verified, id }) {
     return executeSQLQueryParameterized(`UPDATE ENROLLMENT_TRANSACTIONS SET manually_verified=? WHERE id=?`, [manually_verified, id]).catch((error) =>
         logger.error(`updateEnrollmentTransactionVerificationById: ${error}`),
@@ -114,5 +155,6 @@ module.exports = {
     getEnrollmentTransactionById,
     updateEnrollmentTransactionInvoiceById,
     getEnrollmentTransactionsForInterval,
+    getEnrollmentTransactionsForReport,
     updateEnrollmentTransactionVerificationById,
 };

@@ -62,6 +62,21 @@ const {
 } = require("../db/user_career_goals");
 const { getBatchesByUserId, getAssignableBatchesForUser, isUserInBatch, getUserBatchAttendanceByDateRange } = require("../db/batches");
 const {
+    getLecturesByBatchId,
+    getLectureById,
+    getHomeworksByLectureId,
+    getHomeworkById,
+    getHwStatusByLectureId,
+    getHwStatusByLectureAndUser,
+    getHwHistoryByLectureAndUser,
+    addHwHistory,
+    updateHwStudentSubmission,
+    getPunishmentsByLectureId,
+    getPunishmentsFiltered,
+    getPunishmentById,
+    updatePunishmentById,
+} = require("../db/batch_lectures");
+const {
     getLatestStreamSelectionTestByUserId,
     getStreamSelectionTestsByUserId,
     getStreamSelectionTestAnswersByStreamSelectionTestId,
@@ -621,10 +636,13 @@ router.post("/:id/batch-tests/:testId/supplement", async (req, res) => {
     return res.status(result.status).json(result.data);
 });
 
-router.get("/:id/batches/:batchId/attendance", requires_authority(AUTHORITIES.READ_USER), async (req, res) => {
+router.get("/:id/batches/:batchId/attendance", async (req, res) => {
     const { id, batchId } = req.params;
     if (!id || !batchId) {
         return res.status(400).json({ error: "Missing User Id Or Batch Id" });
+    }
+    if (!assertSelfOrReadUser(req, res, id)) {
+        return;
     }
 
     const user = await getUserById({ id });
@@ -657,6 +675,177 @@ router.get("/:id/batches/:batchId/attendance", requires_authority(AUTHORITIES.RE
         end_date,
         records,
     });
+});
+
+router.get("/:id/my-batch/batches", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    return res.status(200).json(await getBatchesByUserId({ user_id: req.params.id }));
+});
+
+router.get("/:id/my-batch/batches/:batchId/lectures", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    const inBatch = await isUserInBatch({ batch_id: req.params.batchId, user_id: req.params.id });
+    if (!inBatch) return res.status(403).json({ error: "User Not In Batch" });
+    const lectures = await getLecturesByBatchId({
+        batch_id: req.params.batchId,
+        from: req.query.from || null,
+        to: req.query.to || null,
+    });
+    const userId = Number(req.params.id);
+    const enriched = await Promise.all(
+        (lectures || []).map(async (lecture) => {
+            const homeworks = await getHomeworksByLectureId({ lecture_id: lecture.id });
+            const homework_count = (homeworks || []).length;
+            const has_homework =
+                homework_count > 0 || !!(lecture.homework_given && String(lecture.homework_given).trim());
+            const punishments = (await getPunishmentsByLectureId({ lecture_id: lecture.id })).filter(
+                (row) => Number(row.user_id) === userId,
+            );
+            return {
+                ...lecture,
+                homework_count,
+                has_homework,
+                my_punishment_count: punishments.length,
+                has_my_punishment: punishments.length > 0,
+            };
+        }),
+    );
+    return res.status(200).json(enriched);
+});
+
+router.get("/:id/my-batch/lectures/:lectureId", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    const lecture = await getLectureById({ id: req.params.lectureId });
+    if (!lecture) return res.status(404).json({ error: "Lecture Not Found" });
+    const inBatch = await isUserInBatch({ batch_id: lecture.batch_id, user_id: req.params.id });
+    if (!inBatch) return res.status(403).json({ error: "User Not In Batch" });
+
+    const homeworks = await getHomeworksByLectureId({ lecture_id: lecture.id });
+    const allStatuses = await getHwStatusByLectureId({ lecture_id: lecture.id });
+    const my_homeworks = (homeworks || []).map((hw) => {
+        const statusRow = (allStatuses || []).find(
+            (row) => Number(row.homework_id) === Number(hw.id) && Number(row.user_id) === Number(req.params.id),
+        );
+        return { ...hw, my_status: statusRow || null };
+    });
+    const my_homework =
+        my_homeworks[0]?.my_status ||
+        (await getHwStatusByLectureAndUser({
+            lecture_id: lecture.id,
+            user_id: req.params.id,
+        }));
+    const my_homework_history = await getHwHistoryByLectureAndUser({
+        lecture_id: lecture.id,
+        user_id: req.params.id,
+    });
+    const my_punishments = (await getPunishmentsByLectureId({ lecture_id: lecture.id })).filter(
+        (row) => Number(row.user_id) === Number(req.params.id),
+    );
+
+    return res.status(200).json({
+        ...lecture,
+        homeworks,
+        my_homeworks,
+        my_homework,
+        my_homework_history,
+        my_punishments,
+    });
+});
+
+router.get("/:id/my-batch/batches/:batchId/punishments", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    const inBatch = await isUserInBatch({ batch_id: req.params.batchId, user_id: req.params.id });
+    if (!inBatch) return res.status(403).json({ error: "User Not In Batch" });
+    const rows = await getPunishmentsFiltered({
+        batch_id: Number(req.params.batchId),
+        user_id: Number(req.params.id),
+    });
+    return res.status(200).json(rows);
+});
+
+router.get("/:id/my-batch/punishments", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    const rows = await getPunishmentsFiltered({ user_id: Number(req.params.id) });
+    return res.status(200).json(rows);
+});
+
+router.patch("/:id/my-batch/homeworks/:homeworkId", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    if (Number(req.user.id) !== Number(req.params.id)) {
+        return res.status(403).json({ error: "You Can Only Update Your Own Homework" });
+    }
+    const homework = await getHomeworkById({ id: req.params.homeworkId });
+    if (!homework) return res.status(404).json({ error: "Homework Not Found" });
+    const lecture = await getLectureById({ id: homework.lecture_id });
+    if (!lecture) return res.status(404).json({ error: "Lecture Not Found" });
+    const inBatch = await isUserInBatch({ batch_id: lecture.batch_id, user_id: req.params.id });
+    if (!inBatch) return res.status(403).json({ error: "User Not In Batch" });
+
+    let statusRow = await getHwStatusByLectureAndUser({
+        lecture_id: lecture.id,
+        user_id: req.params.id,
+        homework_id: homework.id,
+    });
+    if (!statusRow) {
+        return res.status(404).json({ error: "Homework Not Assigned To You" });
+    }
+
+    const attachment_url =
+        req.body.attachment_url !== undefined ? req.body.attachment_url : undefined;
+    const student_comment =
+        req.body.student_comment !== undefined ? req.body.student_comment : undefined;
+    if (attachment_url === undefined && student_comment === undefined) {
+        return res.status(400).json({ error: "attachment_url or student_comment required" });
+    }
+
+    const ok = await updateHwStudentSubmission({
+        homework_id: homework.id,
+        user_id: req.params.id,
+        attachment_url,
+        student_comment,
+        updated_by: req.user?.id,
+    });
+    if (!ok) return res.status(400).json({ error: "Failed To Update Homework" });
+
+    await addHwHistory({
+        lecture_id: lecture.id,
+        homework_id: homework.id,
+        user_id: req.params.id,
+        status: statusRow.status || "PENDING",
+        comment:
+            attachment_url !== undefined
+                ? "PDF uploaded"
+                : student_comment != null
+                  ? String(student_comment).slice(0, 200)
+                  : "Homework updated",
+        created_by: req.user?.id,
+    });
+
+    statusRow = await getHwStatusByLectureAndUser({
+        lecture_id: lecture.id,
+        user_id: req.params.id,
+        homework_id: homework.id,
+    });
+    return res.status(200).json({ ...homework, my_status: statusRow });
+});
+
+router.patch("/:id/my-batch/punishments/:punishmentId", async (req, res) => {
+    if (!assertSelfOrReadUser(req, res, req.params.id)) return;
+    if (Number(req.user.id) !== Number(req.params.id)) {
+        return res.status(403).json({ error: "You Can Only Update Your Own Punishment" });
+    }
+    const existing = await getPunishmentById({ id: req.params.punishmentId });
+    if (!existing || Number(existing.user_id) !== Number(req.params.id)) {
+        return res.status(404).json({ error: "Punishment Not Found" });
+    }
+    const ok = await updatePunishmentById({
+        id: existing.id,
+        student_comment: req.body.student_comment !== undefined ? req.body.student_comment : undefined,
+        attachment_url: req.body.attachment_url !== undefined ? req.body.attachment_url : undefined,
+        updated_by: req.user?.id,
+    });
+    if (!ok) return res.status(400).json({ error: "Failed To Update Punishment" });
+    return res.status(200).json(await getPunishmentById({ id: existing.id }));
 });
 
 router.get("/:id/assignable-batches", requires_authority(AUTHORITIES.ASSIGN_BATCH_STUDENT), async (req, res) => {

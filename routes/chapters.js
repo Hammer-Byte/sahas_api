@@ -1,7 +1,7 @@
 const libExpress = require("express");
 const axios = require("axios");
 const { parse } = require("csv-parse/sync");
-const { validateRequestBody } = require("sahas_utils");
+const { validateRequestBody, logger } = require("sahas_utils");
 const { getSubjectById } = require("../db/subjects");
 const {
     addChapter,
@@ -53,22 +53,29 @@ router.get("/test", requires_authority(AUTHORITIES.READ_CHAPTERS_TEST), async (r
     }
 
     const testQuestions = [];
-
     const chapters = [].concat(req.query.chapters || []);
 
-    for (const chapterId of chapters) {
-        const chapter = await getChapterById({ id: chapterId });
+    try {
+        for (const chapterId of chapters) {
+            const chapter = await getChapterById({ id: chapterId });
 
-        const response = await axios.get(chapter?.test_questions_pool);
+            if (!chapter?.test_questions_pool) {
+                return res.status(400).json({ error: `Missing Test Questions Pool For Chapter ${chapterId}` });
+            }
 
-        const records = parse(response.data, {
-            columns: true,
-            skip_empty_lines: true,
-            trim: true,
-        });
+            const response = await axios.get(chapter.test_questions_pool, { timeout: 15000 });
 
+            const records = parse(response.data, {
+                columns: true,
+                skip_empty_lines: true,
+                trim: true,
+            });
 
-        testQuestions.push(...records);
+            testQuestions.push(...records);
+        }
+    } catch (error) {
+        logger.error(`Failed To Fetch Chapter Test Questions - ${error}`);
+        return res.status(502).json({ error: "Failed To Fetch Test Questions" });
     }
 
     await recordActivity({ user_id: req.user?.id, key: "TAKE_CHAPTER_TEST", values: { subject: subject?.title } });

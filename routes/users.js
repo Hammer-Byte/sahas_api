@@ -336,45 +336,96 @@ router.patch("/enrollment-profile", requires_authority(AUTHORITIES.UPDATE_USER),
         return res.status(401).json({ error: "Authentication Required" });
     }
 
-    const requiredBodyFields = ["address", "guardian_phone", "dob", "institute", "course"];
-    const { isRequestBodyValid, missingRequestBodyFields, validatedRequestBody } = validateRequestBody(req.body, requiredBodyFields);
-    if (!isRequestBodyValid) {
-        return res.status(400).json({ error: `Missing ${missingRequestBodyFields?.join(",")}` });
+    const currentUser = await getUserById({ id: req.user.id });
+    if (!currentUser) {
+        return res.status(400).json({ error: "User Not Exist" });
     }
 
-    const address = String(validatedRequestBody.address || "").trim();
-    if (!address) {
-        return res.status(400).json({ error: "Address is required" });
+    const currentHistory = (await getUserHistoryById({ user_id: currentUser.id })) || {};
+    let address = currentUser.address;
+    let guardian_phone = currentUser.guardian_phone;
+    let guardian_email = currentUser.guardian_email;
+    let dob = currentUser.dob;
+    let institute = currentHistory.institute || null;
+    let course = currentHistory.course || null;
+    let updateUserProfile = false;
+    let updateUserHistory = false;
+
+    if (req.body.address !== undefined) {
+        address = String(req.body.address || "").trim();
+        if (!address) {
+            return res.status(400).json({ error: "Address is required" });
+        }
+        updateUserProfile = true;
     }
 
-    const { phone: guardian_phone, error: phoneError } = normalizeIndianPhone(validatedRequestBody.guardian_phone);
-    if (phoneError) {
-        return res.status(400).json({ error: phoneError });
+    if (req.body.guardian_phone !== undefined) {
+        const { phone, error: phoneError } = normalizeIndianPhone(req.body.guardian_phone);
+        if (phoneError) {
+            return res.status(400).json({ error: phoneError });
+        }
+        guardian_phone = phone;
+        updateUserProfile = true;
     }
 
-    const dob = String(validatedRequestBody.dob || "").trim();
-    if (!dob) {
-        return res.status(400).json({ error: "Date of Birth is required" });
+    if (req.body.guardian_email !== undefined) {
+        guardian_email = String(req.body.guardian_email || "")
+            .trim()
+            .toLowerCase();
+        if (!guardian_email || !libValidator.isEmail(guardian_email)) {
+            return res.status(400).json({ error: "Missing or Invalid Guardian Email" });
+        }
+        if (guardian_email.length > 48) {
+            return res.status(400).json({ error: "Guardian Email is too long" });
+        }
+        updateUserProfile = true;
     }
 
-    const institute = String(validatedRequestBody.institute || "").trim();
-    const course = String(validatedRequestBody.course || "").trim();
-    if (!institute || !course) {
-        return res.status(400).json({ error: "Last School and Last Coaching Class are required" });
+    if (req.body.dob !== undefined) {
+        dob = String(req.body.dob || "").trim();
+        if (!dob || dob === "--") {
+            return res.status(400).json({ error: "Date of Birth is required" });
+        }
+        updateUserProfile = true;
     }
 
-    await patchUserEnrollmentProfileById({
-        id: req.user.id,
-        address,
-        guardian_phone,
-        dob,
-    });
+    if (req.body.institute !== undefined) {
+        institute = String(req.body.institute || "").trim();
+        if (!institute) {
+            return res.status(400).json({ error: "Last School is required" });
+        }
+        updateUserHistory = true;
+    }
 
-    await upsertUserEnrollmentHistory({
-        user_id: req.user.id,
-        institute,
-        course,
-    });
+    if (req.body.course !== undefined) {
+        course = String(req.body.course || "").trim();
+        if (!course) {
+            return res.status(400).json({ error: "Last Coaching Class is required" });
+        }
+        updateUserHistory = true;
+    }
+
+    if (!updateUserProfile && !updateUserHistory) {
+        return res.status(400).json({ error: "Nothing To Update" });
+    }
+
+    if (updateUserProfile) {
+        await patchUserEnrollmentProfileById({
+            id: req.user.id,
+            address,
+            guardian_phone,
+            guardian_email,
+            dob,
+        });
+    }
+
+    if (updateUserHistory) {
+        await upsertUserEnrollmentHistory({
+            user_id: req.user.id,
+            institute,
+            course,
+        });
+    }
 
     await recordActivity({ user_id: req.user.id, key: "UPDATE_ENROLLMENT_PROFILE" });
 

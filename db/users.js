@@ -323,10 +323,15 @@ function patchUserStreamSelectionTestAllowedById({ id, stream_selection_test_all
     );
 }
 
-function patchUserEnrollmentProfileById({ id, address, guardian_phone = null, dob = null }) {
-    return executeSQLQueryParameterized(`UPDATE USERS SET address=?, guardian_phone=?, dob=? WHERE id = ?`, [
+//freeze
+function patchUserEnrollmentProfileById({ id, address, guardian_phone = null, guardian_email = null, dob = null }) {
+    const normalizedGuardianEmail =
+        guardian_email != null && String(guardian_email).trim() !== "" ? String(guardian_email).trim().toLowerCase() : null;
+
+    return executeSQLQueryParameterized(`UPDATE USERS SET address=?, guardian_phone=?, guardian_email=?, dob=? WHERE id = ?`, [
         address,
         guardian_phone || null,
+        normalizedGuardianEmail,
         dob || null,
         id,
     ]).catch((error) => logger.error(`patchUserEnrollmentProfileById: ${error}`));

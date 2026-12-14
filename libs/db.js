@@ -1281,7 +1281,6 @@ async function generateDBTables() {
         )`,
         `CREATE TABLE IF NOT EXISTS BATCH_LECTURE_TEMPLATES (
             id INT AUTO_INCREMENT PRIMARY KEY,
-            batch_id INT NOT NULL,
             title VARCHAR(128) NOT NULL,
             type ENUM('DAY', 'WEEK') NOT NULL,
             active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -1289,7 +1288,6 @@ async function generateDBTables() {
             updated_by INT NULL,
             created_on DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-            INDEX idx_batch_lecture_templates_batch (batch_id),
             INDEX idx_batch_lecture_templates_type (type)
         )`,
         `CREATE TABLE IF NOT EXISTS BATCH_LECTURE_TEMPLATE_SLOTS (
@@ -1299,9 +1297,6 @@ async function generateDBTables() {
             lecture_number INT NOT NULL,
             start_time TIME NOT NULL,
             end_time TIME NOT NULL,
-            subject VARCHAR(128) NULL,
-            subject_id INT NULL,
-            teacher_id INT NULL,
             created_on DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             INDEX idx_batch_lecture_template_slots_template (template_id),

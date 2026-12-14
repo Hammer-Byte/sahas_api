@@ -1,14 +1,19 @@
-const { executeSQLQueryParameterized, executeSQLQueryRaw } = require("../libs/db");
+const { executeSQLQueryParameterized } = require("../libs/db");
 const { logger } = require("sahas_utils");
 
-function getTemplatesByBatchId({ batch_id }) {
-    return executeSQLQueryParameterized(
-        `SELECT * FROM BATCH_LECTURE_TEMPLATES
-         WHERE batch_id = ?
-         ORDER BY type ASC, title ASC, id DESC`,
-        [batch_id],
-    ).catch((error) => {
-        logger.error(`getTemplatesByBatchId: ${error}`);
+/** Global time-only timetable templates (schema via libs/db.js CREATE + prod ALTER). */
+
+function getGlobalTemplates({ type = null, activeOnly = true } = {}) {
+    const params = [];
+    let sql = `SELECT * FROM BATCH_LECTURE_TEMPLATES WHERE 1=1`;
+    if (activeOnly) sql += ` AND active = TRUE`;
+    if (type) {
+        sql += ` AND type = ?`;
+        params.push(String(type).toUpperCase());
+    }
+    sql += ` ORDER BY type ASC, title ASC, id DESC`;
+    return executeSQLQueryParameterized(sql, params).catch((error) => {
+        logger.error(`getGlobalTemplates: ${error}`);
         return [];
     });
 }
@@ -24,12 +29,8 @@ function getTemplateById({ id }) {
 
 function getTemplateSlots({ template_id }) {
     return executeSQLQueryParameterized(
-        `SELECT BATCH_LECTURE_TEMPLATE_SLOTS.*,
-                SUBJECTS.title AS subject_title,
-                USERS.full_name AS teacher_name
+        `SELECT id, template_id, weekday, lecture_number, start_time, end_time, created_on, updated_at
          FROM BATCH_LECTURE_TEMPLATE_SLOTS
-         LEFT JOIN SUBJECTS ON SUBJECTS.id = BATCH_LECTURE_TEMPLATE_SLOTS.subject_id
-         LEFT JOIN USERS ON USERS.id = BATCH_LECTURE_TEMPLATE_SLOTS.teacher_id
          WHERE template_id = ?
          ORDER BY
            CASE WHEN weekday IS NULL THEN 0 ELSE weekday END ASC,
@@ -49,15 +50,15 @@ async function getTemplateDetail({ id }) {
     return { ...template, slots };
 }
 
-function addTemplate({ batch_id, title, type, created_by = null }) {
+function addGlobalTemplate({ title, type, created_by = null }) {
     return executeSQLQueryParameterized(
-        `INSERT INTO BATCH_LECTURE_TEMPLATES (batch_id, title, type, active, created_by, updated_by)
-         VALUES (?, ?, ?, TRUE, ?, ?)`,
-        [batch_id, title, type, created_by, created_by],
+        `INSERT INTO BATCH_LECTURE_TEMPLATES (title, type, active, created_by, updated_by)
+         VALUES (?, ?, TRUE, ?, ?)`,
+        [title, type, created_by, created_by],
     )
         .then((result) => result?.insertId || false)
         .catch((error) => {
-            logger.error(`addTemplate: ${error}`);
+            logger.error(`addGlobalTemplate: ${error}`);
             return false;
         });
 }
@@ -86,42 +87,20 @@ function deleteTemplateById({ id }) {
         });
 }
 
-async function ensureTemplateSlotsSchema() {
-    try {
-        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_TEMPLATE_SLOTS MODIFY teacher_id INT NULL`);
-    } catch (_error) {
-        // already nullable or table missing
-    }
-    try {
-        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_TEMPLATE_SLOTS MODIFY subject_id INT NULL`);
-    } catch (_error) {
-        // already nullable
-    }
-    try {
-        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURE_TEMPLATE_SLOTS MODIFY subject VARCHAR(128) NULL`);
-    } catch (_error) {
-        // already nullable
-    }
-}
-
 async function replaceTemplateSlots({ template_id, slots = [] }) {
     try {
-        await ensureTemplateSlotsSchema();
         await executeSQLQueryParameterized(`DELETE FROM BATCH_LECTURE_TEMPLATE_SLOTS WHERE template_id=?`, [template_id]);
         for (const slot of slots) {
             await executeSQLQueryParameterized(
                 `INSERT INTO BATCH_LECTURE_TEMPLATE_SLOTS
-                    (template_id, weekday, lecture_number, start_time, end_time, subject, subject_id, teacher_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                    (template_id, weekday, lecture_number, start_time, end_time)
+                 VALUES (?, ?, ?, ?, ?)`,
                 [
                     template_id,
                     slot.weekday == null || slot.weekday === "" ? null : Number(slot.weekday),
                     Number(slot.lecture_number),
                     slot.start_time,
                     slot.end_time,
-                    slot.subject != null ? String(slot.subject).trim() || null : null,
-                    slot.subject_id || null,
-                    slot.teacher_id != null && slot.teacher_id !== "" ? Number(slot.teacher_id) : null,
                 ],
             );
         }
@@ -132,13 +111,36 @@ async function replaceTemplateSlots({ template_id, slots = [] }) {
     }
 }
 
+async function duplicateTemplate({ id, title = null, created_by = null }) {
+    const detail = await getTemplateDetail({ id });
+    if (!detail) return null;
+    const newTitle = String(title || `${detail.title} (Copy)`).trim() || `${detail.title} (Copy)`;
+    const newId = await addGlobalTemplate({
+        title: newTitle,
+        type: detail.type,
+        created_by,
+    });
+    if (!newId) return null;
+    const slots = (detail.slots || []).map((slot) => ({
+        weekday: slot.weekday,
+        lecture_number: slot.lecture_number,
+        start_time: slot.start_time,
+        end_time: slot.end_time,
+    }));
+    if (slots.length) {
+        await replaceTemplateSlots({ template_id: newId, slots });
+    }
+    return getTemplateDetail({ id: newId });
+}
+
 module.exports = {
-    getTemplatesByBatchId,
+    getGlobalTemplates,
     getTemplateById,
     getTemplateSlots,
     getTemplateDetail,
-    addTemplate,
+    addGlobalTemplate,
     updateTemplateById,
     deleteTemplateById,
     replaceTemplateSlots,
+    duplicateTemplate,
 };

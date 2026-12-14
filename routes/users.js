@@ -317,6 +317,10 @@ router.get("/stream-selection-test-results", async (req, res) => {
     res.status(200).json(streamSelectionTests);
 });
 
+// DISABLED: enrollment profile popup feature — handlers kept for later re-enable.
+// router.get("/enrollment-profile", ...)
+// router.patch("/enrollment-profile", ...)
+/*
 router.get("/enrollment-profile", requires_authority(AUTHORITIES.UPDATE_USER), async (req, res) => {
     if (!req.user?.id) {
         return res.status(401).json({ error: "Authentication Required" });
@@ -433,6 +437,7 @@ router.patch("/enrollment-profile", requires_authority(AUTHORITIES.UPDATE_USER),
     user.history = await getUserHistoryById({ user_id: user.id });
     return res.status(200).json(user);
 });
+*/
 
 //tested
 router.get("/:id", requires_authority(AUTHORITIES.READ_USER), async (req, res) => {

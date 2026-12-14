@@ -45,13 +45,14 @@ const {
     deleteHwByLectureId,
 } = require("../db/batch_lectures");
 const {
-    getTemplatesByBatchId,
+    getGlobalTemplates,
     getTemplateById,
     getTemplateDetail,
-    addTemplate,
+    addGlobalTemplate,
     updateTemplateById,
     deleteTemplateById,
     replaceTemplateSlots,
+    duplicateTemplate,
 } = require("../db/batch_lecture_templates");
 const { getBatchTestSubjectsByCourseId } = require("../db/batch_tests");
 const { getSubjectById } = require("../db/subjects");
@@ -118,6 +119,19 @@ function requireLectureMutate(authority) {
         } catch (error) {
             return res.status(500).json({ error: "Authority check failed" });
         }
+    };
+}
+
+/** Global template catalog: authority OR Admin/Developer only (no controller-only bypass). */
+function canMutateGlobalTemplate(req, authority) {
+    if (authority && hasRequiredAuthority(req.user?.authorities, authority)) return true;
+    return canSeeAllScheduleBatches(req);
+}
+
+function requireGlobalTemplateMutate(authority) {
+    return (req, res, next) => {
+        if (canMutateGlobalTemplate(req, authority)) return next();
+        return res.status(403).json({ error: "You Don't have authority for this timetable template action" });
     };
 }
 
@@ -244,60 +258,57 @@ router.get(
     },
 );
 
-router.get(
-    "/batches/:batchId/lecture-templates",
+/** Global timetable templates (shared catalog). */
+router.get("/lecture-templates", requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE), async (req, res) => {
+    const type = req.query?.type ? String(req.query.type).toUpperCase() : null;
+    const activeOnly = String(req.query?.active ?? "1") !== "0";
+    const templates = await getGlobalTemplates({
+        type: type && ["DAY", "WEEK"].includes(type) ? type : null,
+        activeOnly,
+    });
+    return res.status(200).json(templates);
+});
+
+router.post(
+    "/lecture-templates",
     requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.CREATE_BATCH_LECTURE),
     async (req, res) => {
-        const batch = await getBatchById({ id: req.params.batchId });
-        if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
-        if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
-        const templates = await getTemplatesByBatchId({ batch_id: req.params.batchId });
-        return res.status(200).json(templates);
+        const title = String(req.body?.title || "").trim();
+        const type = String(req.body?.type || "").toUpperCase();
+        if (!title || !["DAY", "WEEK"].includes(type)) {
+            return res.status(400).json({ error: "title and type (DAY|WEEK) are required" });
+        }
+        const id = await addGlobalTemplate({
+            title,
+            type,
+            created_by: req.user?.id,
+        });
+        if (!id) return res.status(400).json({ error: "Failed To Create Template" });
+        if (Array.isArray(req.body?.slots)) {
+            await replaceTemplateSlots({ template_id: id, slots: req.body.slots });
+        }
+        return res.status(201).json(await getTemplateDetail({ id }));
     },
 );
 
-router.post("/batches/:batchId/lecture-templates", requireLectureMutate(AUTHORITIES.CREATE_BATCH_LECTURE), async (req, res) => {
-    const batch = await getBatchById({ id: req.params.batchId });
-    if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
-    if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
-    const title = String(req.body?.title || "").trim();
-    const type = String(req.body?.type || "").toUpperCase();
-    if (!title || !["DAY", "WEEK"].includes(type)) {
-        return res.status(400).json({ error: "title and type (DAY|WEEK) are required" });
-    }
-    const id = await addTemplate({
-        batch_id: req.params.batchId,
-        title,
-        type,
-        created_by: req.user?.id,
-    });
-    if (!id) return res.status(400).json({ error: "Failed To Create Template" });
-    if (Array.isArray(req.body?.slots)) {
-        await replaceTemplateSlots({ template_id: id, slots: req.body.slots });
-    }
-    return res.status(201).json(await getTemplateDetail({ id }));
-});
-
 router.get(
-    "/batches/:batchId/lecture-templates/:templateId",
+    "/lecture-templates/:templateId",
     requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
     async (req, res) => {
         const detail = await getTemplateDetail({ id: req.params.templateId });
-        if (!detail || Number(detail.batch_id) !== Number(req.params.batchId)) {
-            return res.status(400).json({ error: "Template Not Exist" });
-        }
+        if (!detail) return res.status(400).json({ error: "Template Not Exist" });
         return res.status(200).json(detail);
     },
 );
 
 router.patch(
-    "/batches/:batchId/lecture-templates/:templateId",
-    requireLectureMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
+    "/lecture-templates/:templateId",
+    requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
     async (req, res) => {
         const existing = await getTemplateById({ id: req.params.templateId });
-        if (!existing || Number(existing.batch_id) !== Number(req.params.batchId)) {
-            return res.status(400).json({ error: "Template Not Exist" });
-        }
+        if (!existing) return res.status(400).json({ error: "Template Not Exist" });
         const title = String(req.body?.title || existing.title).trim();
         const type = String(req.body?.type || existing.type).toUpperCase();
         if (!title || !["DAY", "WEEK"].includes(type)) {
@@ -319,13 +330,12 @@ router.patch(
 );
 
 router.put(
-    "/batches/:batchId/lecture-templates/:templateId/slots",
-    requireLectureMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
+    "/lecture-templates/:templateId/slots",
+    requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
     async (req, res) => {
         const existing = await getTemplateById({ id: req.params.templateId });
-        if (!existing || Number(existing.batch_id) !== Number(req.params.batchId)) {
-            return res.status(400).json({ error: "Template Not Exist" });
-        }
+        if (!existing) return res.status(400).json({ error: "Template Not Exist" });
         if (!Array.isArray(req.body?.slots)) {
             return res.status(400).json({ error: "slots array required" });
         }
@@ -336,13 +346,12 @@ router.put(
 );
 
 router.delete(
-    "/batches/:batchId/lecture-templates/:templateId",
-    requireLectureMutate(AUTHORITIES.DELETE_BATCH_LECTURE),
+    "/lecture-templates/:templateId",
+    requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.DELETE_BATCH_LECTURE),
     async (req, res) => {
         const existing = await getTemplateById({ id: req.params.templateId });
-        if (!existing || Number(existing.batch_id) !== Number(req.params.batchId)) {
-            return res.status(400).json({ error: "Template Not Exist" });
-        }
+        if (!existing) return res.status(400).json({ error: "Template Not Exist" });
         const ok = await deleteTemplateById({ id: existing.id });
         if (!ok) return res.status(400).json({ error: "Failed To Delete Template" });
         return res.status(204).end();
@@ -350,13 +359,31 @@ router.delete(
 );
 
 router.post(
+    "/lecture-templates/:templateId/copy",
+    requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.CREATE_BATCH_LECTURE),
+    async (req, res) => {
+        const title = req.body?.title != null ? String(req.body.title).trim() : null;
+        const copied = await duplicateTemplate({
+            id: req.params.templateId,
+            title: title || null,
+            created_by: req.user?.id,
+        });
+        if (!copied) return res.status(400).json({ error: "Failed To Copy Template" });
+        return res.status(201).json(copied);
+    },
+);
+
+/** Apply a global template into a batch (controllers may apply on their batches). */
+router.post(
     "/batches/:batchId/lecture-templates/:templateId/apply",
     requireLectureMutate(AUTHORITIES.CREATE_BATCH_LECTURE),
     async (req, res) => {
         const batch = await getBatchById({ id: req.params.batchId });
         if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
+        if (!(await assertCanAccessBatchSchedule(req, res, req.params.batchId))) return;
         const detail = await getTemplateDetail({ id: req.params.templateId });
-        if (!detail || Number(detail.batch_id) !== Number(req.params.batchId)) {
+        if (!detail) {
             return res.status(400).json({ error: "Template Not Exist" });
         }
 

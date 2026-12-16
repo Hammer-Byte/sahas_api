@@ -1260,7 +1260,8 @@ async function generateDBTables() {
             end_time TIME NOT NULL,
             subject VARCHAR(128) NOT NULL,
             subject_id INT NULL,
-            teacher_id INT NOT NULL,
+            other_subject_id INT NULL,
+            teacher_id INT NULL,
             status ENUM('PLANNED', 'CONDUCTED', 'CANCELLED', 'CHANGED') NOT NULL DEFAULT 'PLANNED',
             change_reason TEXT NULL,
             topic_taught TEXT NULL,
@@ -1277,7 +1278,17 @@ async function generateDBTables() {
             INDEX idx_batch_lectures_batch_date (batch_id, lecture_date),
             INDEX idx_batch_lectures_teacher_date (teacher_id, lecture_date),
             INDEX idx_batch_lectures_status (status),
-            INDEX idx_batch_lectures_subject (subject_id)
+            INDEX idx_batch_lectures_subject (subject_id),
+            INDEX idx_batch_lectures_other_subject (other_subject_id)
+        )`,
+        `CREATE TABLE IF NOT EXISTS BATCH_LECTURE_OTHER_SUBJECTS (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(128) NOT NULL UNIQUE,
+            active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_by INT NULL,
+            updated_by INT NULL,
+            created_on DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         )`,
         `CREATE TABLE IF NOT EXISTS BATCH_LECTURE_TEMPLATES (
             id INT AUTO_INCREMENT PRIMARY KEY,

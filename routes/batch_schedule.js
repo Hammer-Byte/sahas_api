@@ -54,6 +54,14 @@ const {
     replaceTemplateSlots,
     duplicateTemplate,
 } = require("../db/batch_lecture_templates");
+const {
+    getOtherSubjects,
+    getOtherSubjectById,
+    getOtherSubjectByTitle,
+    addOtherSubject,
+    updateOtherSubjectById,
+    deleteOtherSubjectById,
+} = require("../db/batch_lecture_other_subjects");
 const { getBatchTestSubjectsByCourseId } = require("../db/batch_tests");
 const { getSubjectById } = require("../db/subjects");
 const { createNotificationsForUsers, getAlertTypeId, getWarningTypeId } = require("../libs/notifications");
@@ -141,6 +149,56 @@ function normalizeTime(value) {
     if (/^\d{2}:\d{2}$/.test(raw)) return `${raw}:00`;
     if (/^\d{2}:\d{2}:\d{2}$/.test(raw)) return raw;
     return null;
+}
+
+function parseOptionalPositiveId(value) {
+    if (value == null || value === "") return null;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n;
+}
+
+/**
+ * Resolve subject_id XOR other_subject_id (or neither → TBD).
+ * Returns { ok, error, subject, subject_id, other_subject_id } or null error when ok.
+ */
+async function resolveLectureSubjectFields(body) {
+    const subject_id = parseOptionalPositiveId(body?.subject_id);
+    const other_subject_id = parseOptionalPositiveId(body?.other_subject_id);
+    if (subject_id && other_subject_id) {
+        return { ok: false, error: "Provide subject_id or other_subject_id, not both" };
+    }
+    if (other_subject_id) {
+        const other = await getOtherSubjectById({ id: other_subject_id });
+        if (!other || !other.active) {
+            return { ok: false, error: "Other Subject Not Exist" };
+        }
+        return {
+            ok: true,
+            subject: String(other.title || "").trim() || "TBD",
+            subject_id: null,
+            other_subject_id,
+        };
+    }
+    if (subject_id) {
+        const subjectRow = await getSubjectById({ id: subject_id });
+        if (!subjectRow) {
+            return { ok: false, error: "Subject Not Exist" };
+        }
+        return {
+            ok: true,
+            subject: String(subjectRow.title || body?.subject || "").trim() || "TBD",
+            subject_id,
+            other_subject_id: null,
+        };
+    }
+    const fallback = String(body?.subject || "").trim();
+    return {
+        ok: true,
+        subject: fallback || "TBD",
+        subject_id: null,
+        other_subject_id: null,
+    };
 }
 
 async function buildLectureDetail(lecture, { includeAllHw = false, forUserId = null } = {}) {
@@ -249,12 +307,78 @@ router.get(
         const fromBatch = batch.course_id != null ? Number(batch.course_id) : null;
         const course_id = Number.isFinite(fromQuery) && fromQuery > 0 ? fromQuery : fromBatch;
         if (!Number.isFinite(course_id) || course_id <= 0) {
-            return res.status(400).json({
-                error: "Batch has no course. Set Course on the batch to load subjects.",
-            });
+            // Course optional on lectures — empty subject list until Category→Course selected
+            return res.status(200).json([]);
         }
 
         return res.status(200).json(await getBatchTestSubjectsByCourseId({ course_id }));
+    },
+);
+
+/** Other subjects (non-academic lecture types). */
+router.get("/other-subjects", requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE), async (req, res) => {
+    const activeOnly = String(req.query?.active ?? "1") !== "0";
+    return res.status(200).json(await getOtherSubjects({ activeOnly }));
+});
+
+router.post(
+    "/other-subjects",
+    requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.CREATE_BATCH_LECTURE),
+    async (req, res) => {
+        const title = String(req.body?.title || "").trim();
+        if (!title) {
+            return res.status(400).json({ error: "title is required" });
+        }
+        const existing = await getOtherSubjectByTitle({ title });
+        if (existing) {
+            return res.status(400).json({ error: "Other Subject title already exists" });
+        }
+        const id = await addOtherSubject({
+            title,
+            active: req.body?.active !== false,
+            created_by: req.user?.id,
+        });
+        if (!id) return res.status(400).json({ error: "Failed To Create Other Subject" });
+        return res.status(201).json(await getOtherSubjectById({ id }));
+    },
+);
+
+router.patch(
+    "/other-subjects/:id",
+    requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.UPDATE_BATCH_LECTURE),
+    async (req, res) => {
+        const existing = await getOtherSubjectById({ id: req.params.id });
+        if (!existing) return res.status(400).json({ error: "Other Subject Not Exist" });
+        const title = String(req.body?.title ?? existing.title).trim();
+        if (!title) return res.status(400).json({ error: "title is required" });
+        const dup = await getOtherSubjectByTitle({ title });
+        if (dup && Number(dup.id) !== Number(existing.id)) {
+            return res.status(400).json({ error: "Other Subject title already exists" });
+        }
+        const active = req.body?.active !== undefined ? !!req.body.active : !!existing.active;
+        const ok = await updateOtherSubjectById({
+            id: existing.id,
+            title,
+            active,
+            updated_by: req.user?.id,
+        });
+        if (!ok) return res.status(400).json({ error: "Failed To Update Other Subject" });
+        return res.status(200).json(await getOtherSubjectById({ id: existing.id }));
+    },
+);
+
+router.delete(
+    "/other-subjects/:id",
+    requires_authority(AUTHORITIES.USE_PAGE_BATCH_SCHEDULE),
+    requireGlobalTemplateMutate(AUTHORITIES.DELETE_BATCH_LECTURE),
+    async (req, res) => {
+        const existing = await getOtherSubjectById({ id: req.params.id });
+        if (!existing) return res.status(400).json({ error: "Other Subject Not Exist" });
+        const ok = await deleteOtherSubjectById({ id: existing.id });
+        if (!ok) return res.status(400).json({ error: "Failed To Delete Other Subject" });
+        return res.status(200).json({ deleted: true, id: existing.id });
     },
 );
 
@@ -402,32 +526,29 @@ router.post(
         const createOne = async (lecture_date, slot) => {
             const start_time = normalizeTime(slot.start_time);
             const end_time = normalizeTime(slot.end_time);
-            const teacher_id = Number(slot.teacher_id);
-            const subject_id = slot.subject_id != null ? Number(slot.subject_id) : null;
             if (!start_time || !end_time) {
                 skipped.push({ reason: "invalid_time", slot, lecture_date });
                 return;
             }
-            if (!Number.isFinite(teacher_id) || teacher_id <= 0) {
-                skipped.push({ reason: "teacher_required", slot, lecture_date });
+            const resolved = await resolveLectureSubjectFields(slot);
+            if (!resolved.ok) {
+                skipped.push({ reason: resolved.error || "invalid_subject", slot, lecture_date });
                 return;
             }
-            if (!subject_id) {
-                skipped.push({ reason: "subject_required", slot, lecture_date });
-                return;
-            }
-            const subjectRow = await getSubjectById({ id: subject_id });
-            const subjectTitle =
-                String(slot.subject || subjectRow?.title || "").trim() || "Subject";
+            const teacher_id = parseOptionalPositiveId(slot.teacher_id);
             const id = await addLecture({
                 batch_id: req.params.batchId,
                 lecture_date,
                 lecture_number: Number(slot.lecture_number) || 1,
                 start_time,
                 end_time,
-                subject: subjectTitle,
-                subject_id,
+                subject: resolved.subject,
+                subject_id: resolved.subject_id,
+                other_subject_id: resolved.other_subject_id,
                 teacher_id,
+                external_teacher_name: slot.external_teacher_name,
+                external_teacher_topic: slot.external_teacher_topic,
+                external_teacher_topic_taught: slot.external_teacher_topic_taught,
                 created_by: req.user?.id,
             });
             if (id) created.push(id);
@@ -522,7 +643,7 @@ router.post("/batches/:batchId/lectures", requireLectureMutate(AUTHORITIES.CREAT
     const batch = await getBatchById({ id: req.params.batchId });
     if (!batch) return res.status(400).json({ error: "Batch Not Exist" });
 
-    const requiredBodyFields = ["lecture_date", "lecture_number", "start_time", "end_time", "subject_id", "teacher_id"];
+    const requiredBodyFields = ["lecture_date", "lecture_number", "start_time", "end_time"];
     const { isRequestBodyValid, missingRequestBodyFields, validatedRequestBody } = validateRequestBody(
         req.body,
         requiredBodyFields,
@@ -531,9 +652,9 @@ router.post("/batches/:batchId/lectures", requireLectureMutate(AUTHORITIES.CREAT
         return res.status(400).json({ error: `Missing ${missingRequestBodyFields?.join(",")}` });
     }
 
-    const subject = await getSubjectById({ id: validatedRequestBody.subject_id });
-    if (!subject) {
-        return res.status(400).json({ error: "Subject Not Exist" });
+    const resolved = await resolveLectureSubjectFields(req.body);
+    if (!resolved.ok) {
+        return res.status(400).json({ error: resolved.error });
     }
 
     const start_time = normalizeTime(validatedRequestBody.start_time);
@@ -552,16 +673,17 @@ router.post("/batches/:batchId/lectures", requireLectureMutate(AUTHORITIES.CREAT
         end_time,
     });
 
-    const subjectTitle = String(subject.title || "").trim();
+    const teacher_id = parseOptionalPositiveId(req.body?.teacher_id);
     const id = await addLecture({
         batch_id: req.params.batchId,
         lecture_date: validatedRequestBody.lecture_date,
         lecture_number: Number(validatedRequestBody.lecture_number),
         start_time,
         end_time,
-        subject: subjectTitle,
-        subject_id: Number(validatedRequestBody.subject_id),
-        teacher_id: Number(validatedRequestBody.teacher_id),
+        subject: resolved.subject,
+        subject_id: resolved.subject_id,
+        other_subject_id: resolved.other_subject_id,
+        teacher_id,
         external_teacher_name: req.body?.external_teacher_name,
         external_teacher_topic: req.body?.external_teacher_topic,
         external_teacher_topic_taught: req.body?.external_teacher_topic_taught,
@@ -597,7 +719,7 @@ router.patch(
             return res.status(400).json({ error: "Lecture Not Exist" });
         }
 
-        const requiredBodyFields = ["lecture_date", "lecture_number", "start_time", "end_time", "subject_id", "teacher_id"];
+        const requiredBodyFields = ["lecture_date", "lecture_number", "start_time", "end_time"];
         const { isRequestBodyValid, missingRequestBodyFields, validatedRequestBody } = validateRequestBody(
             req.body,
             requiredBodyFields,
@@ -606,9 +728,9 @@ router.patch(
             return res.status(400).json({ error: `Missing ${missingRequestBodyFields?.join(",")}` });
         }
 
-        const subject = await getSubjectById({ id: validatedRequestBody.subject_id });
-        if (!subject) {
-            return res.status(400).json({ error: "Subject Not Exist" });
+        const resolved = await resolveLectureSubjectFields(req.body);
+        if (!resolved.ok) {
+            return res.status(400).json({ error: resolved.error });
         }
 
         const start_time = normalizeTime(validatedRequestBody.start_time);
@@ -625,16 +747,24 @@ router.patch(
             exclude_id: lecture.id,
         });
 
-        const subjectTitle = String(subject.title || "").trim();
+        // teacher_id: explicit null/empty clears; omit keeps previous when key absent
+        let teacher_id;
+        if (Object.prototype.hasOwnProperty.call(req.body || {}, "teacher_id")) {
+            teacher_id = parseOptionalPositiveId(req.body.teacher_id);
+        } else {
+            teacher_id = parseOptionalPositiveId(lecture.teacher_id);
+        }
+
         const ok = await updateLecturePlanById({
             id: lecture.id,
             lecture_date: validatedRequestBody.lecture_date,
             lecture_number: Number(validatedRequestBody.lecture_number),
             start_time,
             end_time,
-            subject: subjectTitle,
-            subject_id: Number(validatedRequestBody.subject_id),
-            teacher_id: Number(validatedRequestBody.teacher_id),
+            subject: resolved.subject,
+            subject_id: resolved.subject_id,
+            other_subject_id: resolved.other_subject_id,
+            teacher_id,
             external_teacher_name:
                 req.body?.external_teacher_name !== undefined
                     ? req.body.external_teacher_name

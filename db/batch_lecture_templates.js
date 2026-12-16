@@ -91,17 +91,17 @@ async function replaceTemplateSlots({ template_id, slots = [] }) {
     try {
         await executeSQLQueryParameterized(`DELETE FROM BATCH_LECTURE_TEMPLATE_SLOTS WHERE template_id=?`, [template_id]);
         for (const slot of slots) {
+            const weekday =
+                slot.weekday == null || slot.weekday === "" ? null : Number(slot.weekday);
+            const lecture_number = Number(slot.lecture_number);
+            const start_time = slot.start_time;
+            const end_time = slot.end_time;
+            if (!start_time || !end_time || !Number.isFinite(lecture_number)) continue;
             await executeSQLQueryParameterized(
                 `INSERT INTO BATCH_LECTURE_TEMPLATE_SLOTS
                     (template_id, weekday, lecture_number, start_time, end_time)
                  VALUES (?, ?, ?, ?, ?)`,
-                [
-                    template_id,
-                    slot.weekday == null || slot.weekday === "" ? null : Number(slot.weekday),
-                    Number(slot.lecture_number),
-                    slot.start_time,
-                    slot.end_time,
-                ],
+                [template_id, weekday, lecture_number, start_time, end_time],
             );
         }
         return true;

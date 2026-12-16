@@ -1,8 +1,11 @@
 const { executeSQLQueryParameterized, executeSQLQueryRaw } = require("../libs/db");
 const { logger } = require("sahas_utils");
+const { ensureOtherSubjectsSchema } = require("./batch_lecture_other_subjects");
 
 let lectureSubjectIdReady = false;
 let externalTeacherSchemaReady = false;
+let otherSubjectColumnReady = false;
+let nullableTeacherReady = false;
 let homeworkSchemaReady = false;
 
 async function ensureLectureSubjectIdColumn() {
@@ -21,6 +24,42 @@ async function ensureLectureSubjectIdColumn() {
         // index may already exist
     }
     lectureSubjectIdReady = true;
+    return true;
+}
+
+async function ensureOtherSubjectIdColumn() {
+    if (otherSubjectColumnReady) return true;
+    try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURES ADD COLUMN other_subject_id INT NULL`);
+    } catch (error) {
+        const message = String(error?.message || error || "");
+        if (!/Duplicate column name/i.test(message)) {
+            logger.error(`ensureOtherSubjectIdColumn: ${error}`);
+        }
+    }
+    try {
+        await executeSQLQueryRaw(
+            `ALTER TABLE BATCH_LECTURES ADD INDEX idx_batch_lectures_other_subject (other_subject_id)`,
+        );
+    } catch (_error) {
+        // index may already exist
+    }
+    otherSubjectColumnReady = true;
+    return true;
+}
+
+async function ensureNullableTeacherId() {
+    if (nullableTeacherReady) return true;
+    try {
+        await executeSQLQueryRaw(`ALTER TABLE BATCH_LECTURES MODIFY teacher_id INT NULL`);
+    } catch (error) {
+        const message = String(error?.message || error || "");
+        // Ignore if already nullable or column missing (fresh CREATE already NULL)
+        if (!/Unknown column|check that column/i.test(message)) {
+            logger.error(`ensureNullableTeacherId: ${error}`);
+        }
+    }
+    nullableTeacherReady = true;
     return true;
 }
 
@@ -187,15 +226,25 @@ const LECTURE_SELECT = `SELECT BATCH_LECTURES.*,
             BRANCHES.title AS branch_title,
             TEACHER.full_name AS teacher_name,
             SUBJECTS.title AS subject_title,
-            COALESCE(SUBJECTS.title, BATCH_LECTURES.subject) AS subject_display
+            OTHER_SUBJECTS.title AS other_subject_title,
+            COALESCE(OTHER_SUBJECTS.title, SUBJECTS.title, BATCH_LECTURES.subject) AS subject_display
      FROM BATCH_LECTURES
      INNER JOIN BATCHES ON BATCHES.id = BATCH_LECTURES.batch_id
      LEFT JOIN BRANCHES ON BRANCHES.id = BATCHES.branch_id
      LEFT JOIN USERS TEACHER ON TEACHER.id = BATCH_LECTURES.teacher_id
-     LEFT JOIN SUBJECTS ON SUBJECTS.id = BATCH_LECTURES.subject_id`;
+     LEFT JOIN SUBJECTS ON SUBJECTS.id = BATCH_LECTURES.subject_id
+     LEFT JOIN BATCH_LECTURE_OTHER_SUBJECTS OTHER_SUBJECTS ON OTHER_SUBJECTS.id = BATCH_LECTURES.other_subject_id`;
+
+function ensureLectureWriteSchema() {
+    return ensureLectureSubjectIdColumn()
+        .then(() => ensureExternalTeacherColumns())
+        .then(() => ensureOtherSubjectIdColumn())
+        .then(() => ensureNullableTeacherId())
+        .then(() => ensureOtherSubjectsSchema());
+}
 
 function ensureLectureReadSchema() {
-    return ensureLectureSubjectIdColumn().then(() => ensureExternalTeacherColumns());
+    return ensureLectureWriteSchema();
 }
 
 function getLecturesByBatchId({ batch_id, from = null, to = null }) {
@@ -317,7 +366,8 @@ function addLecture({
     end_time,
     subject,
     subject_id = null,
-    teacher_id,
+    other_subject_id = null,
+    teacher_id = null,
     status = "PLANNED",
     change_reason = null,
     external_teacher_name = null,
@@ -325,24 +375,36 @@ function addLecture({
     external_teacher_topic_taught = null,
     created_by = null,
 }) {
-    return ensureLectureSubjectIdColumn()
-        .then(() => ensureExternalTeacherColumns())
+    const resolvedTeacher =
+        teacher_id != null && Number.isFinite(Number(teacher_id)) && Number(teacher_id) > 0
+            ? Number(teacher_id)
+            : null;
+    const resolvedSubjectId =
+        subject_id != null && Number.isFinite(Number(subject_id)) && Number(subject_id) > 0
+            ? Number(subject_id)
+            : null;
+    const resolvedOtherSubjectId =
+        other_subject_id != null && Number.isFinite(Number(other_subject_id)) && Number(other_subject_id) > 0
+            ? Number(other_subject_id)
+            : null;
+    return ensureLectureWriteSchema()
         .then(() =>
             executeSQLQueryParameterized(
                 `INSERT INTO BATCH_LECTURES
-                    (batch_id, lecture_date, lecture_number, start_time, end_time, subject, subject_id, teacher_id,
+                    (batch_id, lecture_date, lecture_number, start_time, end_time, subject, subject_id, other_subject_id, teacher_id,
                      status, change_reason, external_teacher_name, external_teacher_topic, external_teacher_topic_taught,
                      created_by, updated_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     batch_id,
                     lecture_date,
                     lecture_number,
                     start_time,
                     end_time,
-                    subject,
-                    subject_id || null,
-                    teacher_id,
+                    subject || "TBD",
+                    resolvedSubjectId,
+                    resolvedOtherSubjectId,
+                    resolvedTeacher,
                     status,
                     change_reason,
                     normalizeExternalText(external_teacher_name, { maxLen: 128 }),
@@ -368,18 +430,30 @@ function updateLecturePlanById({
     end_time,
     subject,
     subject_id = null,
-    teacher_id,
+    other_subject_id = null,
+    teacher_id = null,
     external_teacher_name = null,
     external_teacher_topic = null,
     external_teacher_topic_taught = null,
     updated_by = null,
 }) {
-    return ensureLectureSubjectIdColumn()
-        .then(() => ensureExternalTeacherColumns())
+    const resolvedTeacher =
+        teacher_id != null && Number.isFinite(Number(teacher_id)) && Number(teacher_id) > 0
+            ? Number(teacher_id)
+            : null;
+    const resolvedSubjectId =
+        subject_id != null && Number.isFinite(Number(subject_id)) && Number(subject_id) > 0
+            ? Number(subject_id)
+            : null;
+    const resolvedOtherSubjectId =
+        other_subject_id != null && Number.isFinite(Number(other_subject_id)) && Number(other_subject_id) > 0
+            ? Number(other_subject_id)
+            : null;
+    return ensureLectureWriteSchema()
         .then(() =>
             executeSQLQueryParameterized(
                 `UPDATE BATCH_LECTURES
-                 SET lecture_date=?, lecture_number=?, start_time=?, end_time=?, subject=?, subject_id=?, teacher_id=?,
+                 SET lecture_date=?, lecture_number=?, start_time=?, end_time=?, subject=?, subject_id=?, other_subject_id=?, teacher_id=?,
                      external_teacher_name=?, external_teacher_topic=?, external_teacher_topic_taught=?, updated_by=?
                  WHERE id=?`,
                 [
@@ -387,9 +461,10 @@ function updateLecturePlanById({
                     lecture_number,
                     start_time,
                     end_time,
-                    subject,
-                    subject_id || null,
-                    teacher_id,
+                    subject || "TBD",
+                    resolvedSubjectId,
+                    resolvedOtherSubjectId,
+                    resolvedTeacher,
                     normalizeExternalText(external_teacher_name, { maxLen: 128 }),
                     normalizeExternalText(external_teacher_topic),
                     normalizeExternalText(external_teacher_topic_taught),
@@ -872,6 +947,9 @@ module.exports = {
     parseDueDate,
     ensureLectureSubjectIdColumn,
     ensureExternalTeacherColumns,
+    ensureOtherSubjectIdColumn,
+    ensureNullableTeacherId,
+    ensureLectureWriteSchema,
     ensureHomeworkSchema,
     ensurePunishmentSchema,
     getLecturesByBatchId,

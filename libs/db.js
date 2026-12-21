@@ -1594,6 +1594,39 @@ async function generateDBTables() {
             INDEX idx_user_task_comments_task (task_id),
             INDEX idx_user_task_comments_created_by (created_by)
         )`,
+        `CREATE TABLE IF NOT EXISTS WA_CONTACT_GROUPS (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(128) NOT NULL,
+            description VARCHAR(512) NULL,
+            created_from ENUM('manual','excel','batches','courses','roles','all_users','sahas_search') NOT NULL DEFAULT 'manual',
+            audience ENUM('student','guardian','teacher','staff') NOT NULL DEFAULT 'student',
+            active TINYINT(1) NOT NULL DEFAULT 1,
+            created_by INT NULL,
+            updated_by INT NULL,
+            created_at DATETIME NULL,
+            updated_at DATETIME NULL,
+            UNIQUE KEY uq_wa_group_name (name)
+        )`,
+        `CREATE TABLE IF NOT EXISTS WA_CONTACTS (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            group_id INT NOT NULL,
+            user_id INT NULL,
+            name VARCHAR(256) NULL,
+            email VARCHAR(48) NULL,
+            phone VARCHAR(10) NOT NULL,
+            notes VARCHAR(512) NULL,
+            source ENUM('manual','excel','batch','course','role','sahas_user','guardian','teacher') NOT NULL DEFAULT 'manual',
+            active TINYINT(1) NOT NULL DEFAULT 1,
+            created_by INT NULL,
+            updated_by INT NULL,
+            created_at DATETIME NULL,
+            updated_at DATETIME NULL,
+            UNIQUE KEY uq_wa_group_phone (group_id, phone),
+            INDEX idx_wa_contacts_group (group_id),
+            INDEX idx_wa_contacts_email (email),
+            INDEX idx_wa_contacts_phone (phone),
+            INDEX idx_wa_contacts_user (user_id)
+        )`,
         `CREATE TABLE IF NOT EXISTS NOTIFICATION_TYPES (
             id INT AUTO_INCREMENT PRIMARY KEY,
             title VARCHAR(64) NOT NULL UNIQUE,
@@ -1911,6 +1944,11 @@ async function generateDBTables() {
         ('CREATE_NOTIFICATION', 'Create Notification'),
         ('READ_NOTIFICATION', 'Read Notification'),
         ('USE_PAGE_MANAGE_NOTIFICATIONS', 'Page For Managing Notifications'),
+        ('USE_PAGE_WHATSAPP_PROMO', 'Page For WhatsApp Promo'),
+        ('MANAGE_WA_TEMPLATES', 'Manage WhatsApp Promo Templates'),
+        ('MANAGE_WA_CONTACT_GROUPS', 'Manage WhatsApp Contact Groups'),
+        ('SEND_WHATSAPP_PROMO', 'Send WhatsApp Promo Messages'),
+        ('READ_WA_PROMO_HISTORY', 'Read WhatsApp Promo History'),
         ('USE_PAGE_WEBSITE_MANAGEMENT', 'Page For Website Management'),
         ('USE_PAGE_CALENDAR_SETTINGS', 'Page For Calendar Settings'),
         ('CREATE_CALENDAR_DATE_ENTRY', 'Create Calendar Date Entry'),
@@ -1933,6 +1971,18 @@ async function generateDBTables() {
          INNER JOIN AUTHORITIES event_auth ON event_auth.id = ra.authority_id AND event_auth.title = 'USE_PAGE_MANAGE_EVENTS'
          CROSS JOIN AUTHORITIES a
          WHERE a.title IN ('USE_PAGE_MANAGE_NOTIFICATIONS', 'CREATE_NOTIFICATION')`,
+
+        `INSERT IGNORE INTO ROLE_AUTHORITIES (role_id, authority_id)
+         SELECT ra.role_id, a.id FROM ROLE_AUTHORITIES ra
+         INNER JOIN AUTHORITIES event_auth ON event_auth.id = ra.authority_id AND event_auth.title = 'USE_PAGE_MANAGE_NOTIFICATIONS'
+         CROSS JOIN AUTHORITIES a
+         WHERE a.title IN (
+            'USE_PAGE_WHATSAPP_PROMO',
+            'MANAGE_WA_TEMPLATES',
+            'MANAGE_WA_CONTACT_GROUPS',
+            'SEND_WHATSAPP_PROMO',
+            'READ_WA_PROMO_HISTORY'
+         )`,
 
         `INSERT IGNORE INTO USERS (full_name, email ) VALUES ('Nisarg', 'hammerbyte.nisarg@gmail.com');`,
         `INSERT IGNORE INTO USER_ROLES (user_id, role_id) VALUES (1, 2);`,

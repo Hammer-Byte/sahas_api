@@ -1083,6 +1083,9 @@ router.get(
             });
         }
         const result = await getWhatsAppLogs({ startDate, endDate, requestId, fields, limit });
+        if (result.ok && result.body?.error) {
+            return res.status(400).json({ error: String(result.body.error) });
+        }
         if (!result.ok) {
             return res.status(result.status || 500).json({ error: "Failed to fetch WhatsApp logs", msg91: result.body });
         }
@@ -1101,6 +1104,9 @@ router.get(
             });
         }
         const result = await getWhatsAppAnalytics({ startDate, endDate });
+        if (result.ok && result.body?.error) {
+            return res.status(400).json({ error: String(result.body.error) });
+        }
         if (!result.ok) {
             return res.status(result.status || 500).json({
                 error: "Failed to fetch WhatsApp analytics",

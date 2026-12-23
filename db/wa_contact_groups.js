@@ -30,13 +30,7 @@ function getWaContactGroupById({ id }) {
         });
 }
 
-function addWaContactGroup({
-    name,
-    description = null,
-    created_from = "manual",
-    audience = "student",
-    created_by = null,
-}) {
+function addWaContactGroup({ name, description = null, created_from = "manual", audience = "student", created_by = null }) {
     const now = formatAppDateTime();
     return executeSQLQueryParameterized(
         `INSERT INTO WA_CONTACT_GROUPS
@@ -64,10 +58,11 @@ function updateWaContactGroupById({ id, name, description = null, active = true,
 
 function softDeleteWaContactGroupById({ id, updated_by = null }) {
     const now = formatAppDateTime();
-    return executeSQLQueryParameterized(
-        `UPDATE WA_CONTACT_GROUPS SET active=0, updated_by=?, updated_at=? WHERE id=?`,
-        [updated_by, now, id],
-    ).catch((error) => {
+    return executeSQLQueryParameterized(`UPDATE WA_CONTACT_GROUPS SET active=0, updated_by=?, updated_at=? WHERE id=?`, [
+        updated_by,
+        now,
+        id,
+    ]).catch((error) => {
         logger.error(`softDeleteWaContactGroupById: ${error}`);
         throw error;
     });

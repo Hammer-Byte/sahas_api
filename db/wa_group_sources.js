@@ -1,6 +1,9 @@
 const { executeSQLQueryParameterized } = require("../libs/db");
 const { logger } = require("sahas_utils");
-const { normalizeIndianPhone } = require("../utils");
+const { cleanPhone } = require("../libs/wa_phone");
+
+// WA_CONTACTS.email is VARCHAR(48); a longer address is left out instead of failing the whole save.
+const EMAIL_MAX = 48;
 
 function idList(ids) {
     return [...new Set((ids || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
@@ -64,6 +67,17 @@ function fetchBatchTeachers({ batch_ids }) {
         )
         .catch((error) => {
             logger.error(`fetchBatchTeachers: ${error}`);
+            return [];
+        });
+}
+
+function fetchCourseTeachers({ course_ids }) {
+    const ids = idList(course_ids);
+    if (!ids.length) return Promise.resolve([]);
+    return executeSQLQueryParameterized(`SELECT id FROM BATCHES WHERE active = 1 AND course_id IN (${placeholders(ids.length)})`, ids)
+        .then((rows) => fetchBatchTeachers({ batch_ids: (rows || []).map((row) => row.id) }))
+        .catch((error) => {
+            logger.error(`fetchCourseTeachers: ${error}`);
             return [];
         });
 }
@@ -163,17 +177,41 @@ function searchUsers({ search, limit = 20 }) {
         });
 }
 
-function listLookupBatches() {
+function listLookupBranches() {
+    return executeSQLQueryParameterized(`SELECT id, title FROM BRANCHES WHERE active = 1 ORDER BY title`).catch((error) => {
+        logger.error(`listLookupBranches: ${error}`);
+        return [];
+    });
+}
+
+function listLookupCourseCategories() {
+    return executeSQLQueryParameterized(`SELECT id, title FROM COURSE_CATEGORIES WHERE active = 1 ORDER BY view_index, title`).catch(
+        (error) => {
+            logger.error(`listLookupCourseCategories: ${error}`);
+            return [];
+        },
+    );
+}
+
+function listLookupBatches({ branch_id } = {}) {
+    const branchId = Number(branch_id);
+    const filterByBranch = Number.isInteger(branchId) && branchId > 0;
     return executeSQLQueryParameterized(
-        `SELECT id, title FROM BATCHES WHERE active = 1 ORDER BY title`,
+        `SELECT id, title, branch_id FROM BATCHES WHERE active = 1${filterByBranch ? " AND branch_id = ?" : ""} ORDER BY title`,
+        filterByBranch ? [branchId] : [],
     ).catch((error) => {
         logger.error(`listLookupBatches: ${error}`);
         return [];
     });
 }
 
-function listLookupCourses() {
-    return executeSQLQueryParameterized(`SELECT id, title FROM COURSES ORDER BY title`).catch((error) => {
+function listLookupCourses({ category_id } = {}) {
+    const categoryId = Number(category_id);
+    const filterByCategory = Number.isInteger(categoryId) && categoryId > 0;
+    return executeSQLQueryParameterized(
+        `SELECT id, title, category_id FROM COURSES${filterByCategory ? " WHERE category_id = ?" : ""} ORDER BY title`,
+        filterByCategory ? [categoryId] : [],
+    ).catch((error) => {
         logger.error(`listLookupCourses: ${error}`);
         return [];
     });
@@ -202,6 +240,7 @@ function snapshotContacts(rawRows, { source = "manual" } = {}) {
     let skipped_missing = 0;
     let skipped_invalid = 0;
     let skipped_duplicate = 0;
+    const invalid_rows = [];
 
     for (const row of rawRows || []) {
         const phoneRaw = row?.phone;
@@ -209,9 +248,10 @@ function snapshotContacts(rawRows, { source = "manual" } = {}) {
             skipped_missing += 1;
             continue;
         }
-        const { phone, error } = normalizeIndianPhone(phoneRaw);
-        if (error || !phone) {
+        const { phone, reason } = cleanPhone(phoneRaw);
+        if (!phone) {
             skipped_invalid += 1;
+            if (invalid_rows.length < 200) invalid_rows.push({ name: row.name || null, phone: String(phoneRaw), reason });
             continue;
         }
         if (seen.has(phone)) {
@@ -222,7 +262,7 @@ function snapshotContacts(rawRows, { source = "manual" } = {}) {
         valid.push({
             user_id: row.user_id || null,
             name: row.name ? String(row.name).trim() : null,
-            email: row.email ? String(row.email).trim() : null,
+            email: row.email && String(row.email).trim().length <= EMAIL_MAX ? String(row.email).trim() : null,
             phone,
             notes: row.notes ? String(row.notes).trim() : null,
             source: row.source || source,
@@ -236,63 +276,94 @@ function snapshotContacts(rawRows, { source = "manual" } = {}) {
         skipped_missing,
         skipped_invalid,
         skipped_duplicate,
+        invalid_rows,
         sample: valid.slice(0, 8),
     };
 }
 
+const AUDIENCES = ["student", "guardian", "teacher"];
+
+// Accepts audiences: ["student","guardian","teacher"] (several allowed) or the older single audience: "student".
+function audienceList(body = {}) {
+    const asked = Array.isArray(body.audiences) ? body.audiences : [body.audience || "student"];
+    const clean = AUDIENCES.filter((item) => asked.map(String).includes(item));
+    return clean.length ? clean : ["student"];
+}
+
 async function resolveGroupMembers(body = {}) {
     const created_from = String(body.created_from || "manual");
-    const audience = String(body.audience || "student");
+    const audiences = audienceList(body);
     let raw = [];
     let source = "manual";
+    const kinds = {};
 
-    if (created_from === "batches") {
-        if (audience === "teacher") {
-            raw = await fetchBatchTeachers({ batch_ids: body.batch_ids });
-            source = "teacher";
-        } else {
-            const students = await fetchBatchStudents({ batch_ids: body.batch_ids });
-            raw = audience === "guardian" ? toGuardianRows(students) : students.map((row) => ({ ...row, source: "batch" }));
-            source = audience === "guardian" ? "guardian" : "batch";
+    if (["batches", "courses", "all_users", "sahas_search"].includes(created_from)) {
+        const studentSource = { batches: "batch", courses: "course" }[created_from] || "sahas_user";
+        let students = [];
+        if (audiences.includes("student") || audiences.includes("guardian")) {
+            if (created_from === "batches") students = await fetchBatchStudents({ batch_ids: body.batch_ids });
+            else if (created_from === "courses") students = await fetchCourseStudents({ course_ids: body.course_ids });
+            else if (created_from === "all_users") students = await fetchAllActiveUsers();
+            else students = await fetchUsersByIds({ user_ids: body.user_ids });
         }
-    } else if (created_from === "courses") {
-        const students = await fetchCourseStudents({ course_ids: body.course_ids });
-        raw = audience === "guardian" ? toGuardianRows(students) : students.map((row) => ({ ...row, source: "course" }));
-        source = audience === "guardian" ? "guardian" : "course";
+        if (audiences.includes("student")) {
+            raw.push(...students.map((row) => ({ ...row, source: studentSource })));
+            kinds.student = { source: studentSource, rows: students };
+        }
+        if (audiences.includes("guardian")) {
+            const guardians = toGuardianRows(students);
+            raw.push(...guardians);
+            kinds.guardian = { source: "guardian", rows: guardians };
+        }
+        if (audiences.includes("teacher") && ["batches", "courses"].includes(created_from)) {
+            const teachers =
+                created_from === "batches"
+                    ? await fetchBatchTeachers({ batch_ids: body.batch_ids })
+                    : await fetchCourseTeachers({ course_ids: body.course_ids });
+            raw.push(...teachers.map((row) => ({ ...row, source: "teacher" })));
+            kinds.teacher = { source: "teacher", rows: teachers };
+        }
+        source = audiences.length === 1 && audiences[0] !== "student" ? audiences[0] : studentSource;
     } else if (created_from === "roles") {
         raw = (await fetchRoleUsers({ role_ids: body.role_ids })).map((row) => ({ ...row, source: "role" }));
         source = "role";
-    } else if (created_from === "all_users") {
-        const users = await fetchAllActiveUsers();
-        raw = audience === "guardian" ? toGuardianRows(users) : users.map((row) => ({ ...row, source: "sahas_user" }));
-        source = audience === "guardian" ? "guardian" : "sahas_user";
-    } else if (created_from === "sahas_search") {
-        const users = await fetchUsersByIds({ user_ids: body.user_ids });
-        raw = audience === "guardian" ? toGuardianRows(users) : users.map((row) => ({ ...row, source: "sahas_user" }));
-        source = audience === "guardian" ? "guardian" : "sahas_user";
     } else if (created_from === "excel" || created_from === "manual") {
         raw = Array.isArray(body.rows) ? body.rows : [];
         source = created_from === "excel" ? "excel" : "manual";
     }
 
-    return { created_from, audience, source, ...snapshotContacts(raw, { source }) };
+    const snapshot = snapshotContacts(raw, { source });
+    // Per type: how many were found, how many have no phone, and how many will be saved.
+    const breakdown = Object.fromEntries(
+        Object.entries(kinds).map(([kind, { source: kindSource, rows }]) => [
+            kind,
+            {
+                found: rows.length,
+                no_phone: rows.filter((row) => row.phone == null || String(row.phone).trim() === "").length,
+                will_save: snapshot.valid.filter((row) => row.source === kindSource).length,
+            },
+        ]),
+    );
+    return { created_from, audience: audiences[0], audiences, source, breakdown, ...snapshot };
 }
 
-function normalizeAudience({ created_from, audience }) {
+// The groups table stores one audience value; a mixed group keeps the first one selected.
+function normalizeAudience({ created_from, audience, audiences }) {
     if (created_from === "roles") return "staff";
-    if (created_from === "batches" && audience === "teacher") return "teacher";
-    if (audience === "guardian") return "guardian";
-    return "student";
+    return audienceList({ audience, audiences })[0];
 }
 
 module.exports = {
     fetchBatchStudents,
     fetchBatchTeachers,
     fetchCourseStudents,
+    fetchCourseTeachers,
     fetchRoleUsers,
     fetchAllActiveUsers,
     fetchUsersByIds,
     searchUsers,
+    listLookupBranches,
+    listLookupCourseCategories,
     listLookupBatches,
     listLookupCourses,
     listLookupRoles,

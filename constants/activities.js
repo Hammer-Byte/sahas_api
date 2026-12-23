@@ -41,6 +41,10 @@ const ACTIVITIES = {
     ADD_GLOBAL_NOTE: () => "Added a note",
     ASSIGN_BATCH: ({ batch } = {}) => `Added to batch ${text(batch)}`,
     SEND_NOTIFICATION: ({ title } = {}) => `Sent notification ${text(title)}`,
+    CREATE_WA_TEMPLATE: ({ template } = {}) => `Created WhatsApp template ${text(template)}`,
+    DELETE_WA_TEMPLATE: ({ template } = {}) => `Deleted WhatsApp template ${text(template)}`,
+    CREATE_WA_GROUP: ({ group } = {}) => `Created WhatsApp contact group ${text(group)}`,
+    SEND_WA_PROMO: ({ template, count } = {}) => `Sent WhatsApp promo ${text(template)} to ${text(count)} people`,
 };
 
 module.exports = { ACTIVITIES };

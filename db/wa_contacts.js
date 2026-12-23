@@ -39,10 +39,10 @@ function getWaContactsByGroupId({ group_id, search = null, limit = 50, offSet = 
 function countWaContactsByGroupId({ group_id, search = null }) {
     const searchPart = buildContactSearch(search);
     const aliasSql = searchPart.sql.replace(/c\./g, "");
-    return executeSQLQueryParameterized(
-        `SELECT COUNT(*) AS cnt FROM WA_CONTACTS WHERE group_id = ? AND active = 1 ${aliasSql}`,
-        [group_id, ...searchPart.params],
-    )
+    return executeSQLQueryParameterized(`SELECT COUNT(*) AS cnt FROM WA_CONTACTS WHERE group_id = ? AND active = 1 ${aliasSql}`, [
+        group_id,
+        ...searchPart.params,
+    ])
         .then((rows) => Number(rows?.[0]?.cnt || 0))
         .catch((error) => {
             logger.error(`countWaContactsByGroupId: ${error}`);
@@ -60,10 +60,7 @@ function getWaContactById({ id }) {
 }
 
 function getWaContactByGroupAndPhone({ group_id, phone }) {
-    return executeSQLQueryParameterized(`SELECT * FROM WA_CONTACTS WHERE group_id = ? AND phone = ? LIMIT 1`, [
-        group_id,
-        phone,
-    ])
+    return executeSQLQueryParameterized(`SELECT * FROM WA_CONTACTS WHERE group_id = ? AND phone = ? LIMIT 1`, [group_id, phone])
         .then((result) => (result.length > 0 ? result[0] : false))
         .catch((error) => {
             logger.error(`getWaContactByGroupAndPhone: ${error}`);
@@ -71,16 +68,7 @@ function getWaContactByGroupAndPhone({ group_id, phone }) {
         });
 }
 
-function addWaContact({
-    group_id,
-    user_id = null,
-    name = null,
-    email = null,
-    phone,
-    notes = null,
-    source = "manual",
-    created_by = null,
-}) {
+function addWaContact({ group_id, user_id = null, name = null, email = null, phone, notes = null, source = "manual", created_by = null }) {
     const now = formatAppDateTime();
     return executeSQLQueryParameterized(
         `INSERT INTO WA_CONTACTS

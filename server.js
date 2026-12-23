@@ -19,6 +19,9 @@ const sahasAPI = libExpress();
 // Use the CORS middleware to allow cross origin request in case of testing UI Localhost and Cookies as well
 sahasAPI.use(cors({ origin: process.env.ALLOWED_CORS_ORIGINS ? process.env.ALLOWED_CORS_ORIGINS.split(",") : [] }));
 
+// Excel / CSV files for WhatsApp Promo travel as base64 inside the JSON body, so these routes need more than the 100 KB default.
+sahasAPI.use("/whatsapp-promo", libExpress.json({ limit: "10mb" }));
+
 //allow json request payloads and cookies only by express
 sahasAPI.use(libExpress.json());
 sahasAPI.use(libExpress.urlencoded({ extended: true }));

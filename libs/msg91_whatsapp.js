@@ -241,6 +241,17 @@ async function resolveMediaHeaderSamples(components = []) {
     for (const component of components) {
         const type = String(component?.type || "").toUpperCase();
         const format = String(component?.format || "").toUpperCase();
+        if (type === "CAROUSEL" && Array.isArray(component?.cards)) {
+            // every card has its own media header sample: upload each one the same way
+            const cards = [];
+            for (const card of component.cards) {
+                const inner = await resolveMediaHeaderSamples(card?.components || []);
+                if (!inner.ok) return inner;
+                cards.push({ ...card, components: inner.components });
+            }
+            next.push({ ...component, cards });
+            continue;
+        }
         if (type !== "HEADER" || !["IMAGE", "VIDEO", "DOCUMENT"].includes(format)) {
             next.push(component);
             continue;
@@ -260,7 +271,10 @@ async function resolveMediaHeaderSamples(components = []) {
                 const downloaded = await downloadSampleBuffer(value);
                 const uploaded = await uploadWhatsAppTemplateSample({
                     buffer: downloaded.buffer,
-                    filename: filenameFromUrl(value, format === "VIDEO" ? "sample.mp4" : format === "DOCUMENT" ? "sample.pdf" : "sample.jpg"),
+                    filename: filenameFromUrl(
+                        value,
+                        format === "VIDEO" ? "sample.mp4" : format === "DOCUMENT" ? "sample.pdf" : "sample.jpg",
+                    ),
                     mime: downloaded.mime,
                 });
                 if (!uploaded.ok) {
@@ -301,12 +315,7 @@ function normalizeRejectionReason(value) {
 }
 
 function pickStatus(entry, languageEntry) {
-    const candidates = [
-        languageEntry?.status,
-        languageEntry?.template_status,
-        entry?.status,
-        entry?.template_status,
-    ];
+    const candidates = [languageEntry?.status, languageEntry?.template_status, entry?.status, entry?.template_status];
     let status = "pending";
     for (const value of candidates) {
         if (value == null || value === "") continue;
@@ -316,10 +325,7 @@ function pickStatus(entry, languageEntry) {
 
     // MSG91 sometimes keeps status=pending while rejection_reason is set (e.g. INVALID_FORMAT).
     const rejection = normalizeRejectionReason(
-        languageEntry?.rejected_reason ||
-            languageEntry?.rejection_reason ||
-            entry?.rejected_reason ||
-            entry?.rejection_reason,
+        languageEntry?.rejected_reason || languageEntry?.rejection_reason || entry?.rejected_reason || entry?.rejection_reason,
     );
     if (rejection && status !== "approved") {
         return "rejected";
@@ -330,11 +336,7 @@ function pickStatus(entry, languageEntry) {
 function extractComponents(entry, languageEntry) {
     // MSG91 Get Templates (client panel) returns body/header under `code`,
     // while some payloads use `components` / `component`.
-    const fromLang =
-        languageEntry?.components ||
-        languageEntry?.component ||
-        languageEntry?.code ||
-        null;
+    const fromLang = languageEntry?.components || languageEntry?.component || languageEntry?.code || null;
     const fromEntry = entry?.components || entry?.component || entry?.code || null;
     const picked = fromLang || fromEntry || [];
     return Array.isArray(picked) ? picked : [];
@@ -455,7 +457,6 @@ async function getWhatsAppTemplates({
         return { ok: false, status: 500, body: { error: "MSG91_WHATSAPP_NUMBER not set" }, templates: [] };
     }
 
-
     const params = new URLSearchParams();
     if (pagination) {
         params.set("pagination", "true");
@@ -573,7 +574,6 @@ async function deleteWhatsAppTemplate({ template_name }) {
 }
 
 async function getWhatsAppLogs({ startDate, endDate, requestId, fields, limit } = {}) {
-
     const params = new URLSearchParams();
     if (startDate) params.set("startDate", startDate);
     if (endDate) params.set("endDate", endDate);
@@ -586,7 +586,6 @@ async function getWhatsAppLogs({ startDate, endDate, requestId, fields, limit } 
 }
 
 async function getWhatsAppAnalytics({ startDate, endDate } = {}) {
-
     const params = new URLSearchParams();
     if (startDate) params.set("startDate", startDate);
     if (endDate) params.set("endDate", endDate);

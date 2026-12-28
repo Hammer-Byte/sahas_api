@@ -27,6 +27,17 @@ module.exports = {
     PAYMENT_RECONCILE_MAX_AGE_HOURS: 48,
     PAYMENT_RECONCILE_INTERVAL_MS: 2 * 60 * 1000,
 
+    // Usage tracking
+    USAGE_COMPLETED_PERCENT: 90, // a video is "completed" once this much of it is covered
+    USAGE_MAX_IDLE_STRETCH_MS: 30 * 60 * 1000, // idle time stops counting after this
+    USAGE_MAX_RANGES: 100, // played parts accepted in one message
+    USAGE_CHECKPOINT_INTERVAL_MS: 5 * 60 * 1000,
+    USAGE_RATE_WINDOW_MS: 10 * 1000,
+    USAGE_RATE_LIMIT: 60, // messages per window per connection
+    USAGE_PAGE_SIZE: 20,
+    USAGE_MAX_PAGE_SIZE: 100,
+    USAGE_MAX_RANGE_DAYS: 366, // longest date range one report may cover
+
     PAYMENT_RESULT_API_PATH: "api/payment-gateway-payload-results",
     PAYMENT_POST_ROUTE: "payment-gateway-payloads/",
     PAYU_VERIFICATION_COMMAND: "verify_payment",
@@ -49,6 +60,7 @@ module.exports = {
         UPDATE_USER: "UPDATE_USER",
         CREATE_USER: "CREATE_USER",
         READ_USER: "READ_USER",
+        READ_USAGE_REPORT: "READ_USAGE_REPORT",
         READ_USER_ENROLLMENT_COURSES: "READ_USER_ENROLLMENT_COURSES",
         READ_USER_CHAPTERS_TEST_CATALOGUE: "READ_USER_CHAPTERS_TEST_CATALOGUE",
         READ_USER_INQUIRIES: "READ_USER_INQUIRIES",

@@ -913,7 +913,7 @@ async function generateDBTables() {
             background_color VARCHAR(32) DEFAULT NULL,
             test_timer_minutes INT DEFAULT NULL,
             test_size INT DEFAULT NULL,
-            active BOOLEAN NOT NULL DEFAULT TRUE,
+            active BOOLEAN NOT NULL DEFAULT FALSE,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         )`,
         `CREATE TABLE IF NOT EXISTS COURSE_SUBJECTS(
@@ -932,7 +932,7 @@ async function generateDBTables() {
             test_attainable BOOL DEFAULT FALSE,
             test_questions_pool VARCHAR(128) NULL UNIQUE,
             view_index INT NOT NULL DEFAULT 0,
-            active BOOLEAN NOT NULL DEFAULT TRUE,
+            active BOOLEAN NOT NULL DEFAULT FALSE,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             UNIQUE KEY unique_subject_title (subject_id, title)
         )`,
@@ -1865,6 +1865,8 @@ async function generateDBTables() {
         ('UPDATE_CHAPTERS_VIEW_INDEXES','Update Chapters View Indexes'),
         ('READ_CHAPTERS_MEDIA','View Chapters Media'),
         ('UPDATE_CHAPTERS','Update Chapters'),
+        ('UPDATE_CHAPTER_ACTIVE','Toggle Chapter Active / Hide'),
+        ('READ_HIDDEN_CHAPTER','View Hidden Chapters'),
         ('CREATE_CHAPTERS','Create Chapters'),
         ('READ_CHAPTERS','Read Chapters'),
 
@@ -1883,6 +1885,8 @@ async function generateDBTables() {
         ('DELETE_USER_ROLES','Delete User Roles'),
 
         ('UPDATE_SUBJECTS','Update Subjects'),
+        ('UPDATE_SUBJECT_ACTIVE','Toggle Subject Active / Hide'),
+        ('READ_HIDDEN_SUBJECT','View Hidden Subjects'),
         ('READ_SUBJECTS','View Subjects'),
         ('READ_SUBJECTS_CHAPTERS','View Subjects and its Chapters'),
         ('CREATE_COURSE_SUBJECTS','Create Course Subjects'),

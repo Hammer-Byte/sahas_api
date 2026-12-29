@@ -2,9 +2,10 @@ const { executeSQLQueryParameterized } = require("../libs/db");
 const { logger } = require("sahas_utils");
 
 //freeze
-function getCourseSubjectsByCourseId({ course_id }) {
+function getCourseSubjectsByCourseId({ course_id, include_inactive = true }) {
+    const activeClause = include_inactive ? "" : " AND SUBJECTS.active = TRUE";
     return executeSQLQueryParameterized(
-        `SELECT COURSE_SUBJECTS.id,SUBJECTS.id AS subject_id,SUBJECTS.title,SUBJECTS.background_color,SUBJECTS.test_timer_minutes,SUBJECTS.test_size,SUBJECTS.active,SUBJECTS.updated_at,COURSE_SUBJECTS.view_index FROM COURSE_SUBJECTS LEFT JOIN SUBJECTS ON COURSE_SUBJECTS.subject_id=SUBJECTS.id WHERE COURSE_SUBJECTS.course_id=? ORDER BY COURSE_SUBJECTS.view_index ASC`,
+        `SELECT COURSE_SUBJECTS.id,SUBJECTS.id AS subject_id,SUBJECTS.title,SUBJECTS.background_color,SUBJECTS.test_timer_minutes,SUBJECTS.test_size,SUBJECTS.active,SUBJECTS.updated_at,COURSE_SUBJECTS.view_index FROM COURSE_SUBJECTS LEFT JOIN SUBJECTS ON COURSE_SUBJECTS.subject_id=SUBJECTS.id WHERE COURSE_SUBJECTS.course_id=?${activeClause} ORDER BY COURSE_SUBJECTS.view_index ASC`,
         [course_id],
     ).catch((error) => {
         logger.error(`getCourseSubjectsByCourseId: ${error}`);

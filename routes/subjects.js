@@ -11,6 +11,7 @@ const { getChaptersBySubjectId } = require("../db/chapters");
 const { getTestConfigurationByChapterId } = require("../db/test_configurations");
 const requires_authority = require("../middlewares/requires_authority");
 const { AUTHORITIES } = require("../constants");
+const { hasRequiredAuthority } = require("../utils");
 const { recordActivity } = require("../libs/activities");
 
 const router = libExpress.Router();
@@ -21,13 +22,21 @@ router.patch("/", requires_authority(AUTHORITIES.UPDATE_SUBJECTS), async (req, r
 
     const { isRequestBodyValid, missingRequestBodyFields, validatedRequestBody } = validateRequestBody(req.body, requiredBodyFields);
 
-    if (isRequestBodyValid) {
-        updateSubjectById(validatedRequestBody);
-        await recordActivity({ user_id: req.user?.id, key: "UPDATE_SUBJECT", values: { subject: validatedRequestBody.title } });
-        res.status(200).json(validatedRequestBody);
-    } else {
-        res.status(400).json({ error: `Missing ${missingRequestBodyFields?.join(",")}` });
+    if (!isRequestBodyValid) {
+        return res.status(400).json({ error: `Missing ${missingRequestBodyFields?.join(",")}` });
     }
+
+    const existing = await getSubjectById({ id: validatedRequestBody.id });
+    if (!existing) {
+        return res.status(400).json({ error: "Subject Not Exist" });
+    }
+
+    const canSetActive = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_SUBJECT_ACTIVE);
+    const active = canSetActive && validatedRequestBody.active != null ? !!validatedRequestBody.active : !!existing.active;
+
+    await updateSubjectById({ ...validatedRequestBody, active });
+    await recordActivity({ user_id: req.user?.id, key: "UPDATE_SUBJECT", values: { subject: validatedRequestBody.title } });
+    res.status(200).json({ ...validatedRequestBody, active });
 });
 
 //tested
@@ -50,8 +59,16 @@ router.get("/:id/chapters", requires_authority(AUTHORITIES.READ_SUBJECTS_CHAPTER
     if (!req.params.id) {
         return res.status(400).json({ error: "Missing Subject id" });
     }
+    const subject = await getSubjectById({ id: req.params.id });
+    if (subject && !subject.active && !hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_SUBJECT)) {
+        return res.status(403).json({ error: "Subject Is Not Active" });
+    }
+
     //provide all the subjects
-    const chapters = await getChaptersBySubjectId({ subject_id: req.params.id });
+    const chapters = await getChaptersBySubjectId({
+        subject_id: req.params.id,
+        include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_CHAPTER),
+    });
 
     for (const chapter of chapters) {
         if (chapter?.test_configuration_id) chapter.testConfiguration = await getTestConfigurationByChapterId({ chapter_id: chapter?.id });
@@ -80,7 +97,10 @@ router.post(
         next();
     },
     async (req, res) => {
-        const subjectId = await addSubject(req.body);
+        const canSetActive = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_SUBJECT_ACTIVE);
+        const active = canSetActive ? !!req.body.active : false;
+
+        const subjectId = await addSubject({ ...req.body, active });
         const courseSubjectId = await addCourseSubject({
             course_id: req.body.course_id,
             subject_id: subjectId,

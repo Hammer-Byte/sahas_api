@@ -469,10 +469,16 @@ router.get("/:id/chapters-test-catalogue", requires_authority(AUTHORITIES.READ_U
     const courses = await getEnrollmentCoursesByUserId({ user_id: req.params.id });
 
     for (const course of courses) {
-        course.subjects = await getCourseSubjectsByCourseId({ course_id: course?.id });
+        course.subjects = await getCourseSubjectsByCourseId({
+            course_id: course?.id,
+            include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_SUBJECT),
+        });
 
         for (const subject of course.subjects) {
-            subject.chapters = await getTestAttainableChaptersBySubjectId(subject);
+            subject.chapters = await getTestAttainableChaptersBySubjectId({
+                subject_id: subject.subject_id,
+                include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_CHAPTER),
+            });
         }
     }
 

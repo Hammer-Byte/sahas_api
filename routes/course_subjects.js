@@ -3,6 +3,7 @@ const { updateCourseSubjectViewIndexById, deleteCourseSubjectById, addCourseSubj
 const { validateRequestBody } = require("sahas_utils");
 const requires_authority = require("../middlewares/requires_authority");
 const { AUTHORITIES } = require("../constants");
+const { hasRequiredAuthority } = require("../utils");
 
 
 const router = libExpress.Router();
@@ -33,7 +34,12 @@ router.post("/", requires_authority(AUTHORITIES.CREATE_COURSE_SUBJECT), async (r
             )
         );
 
-        return res.status(201).json(await getCourseSubjectsByCourseId({ course_id: validatedRequestBody?.course_id }));
+        return res.status(201).json(
+            await getCourseSubjectsByCourseId({
+                course_id: validatedRequestBody?.course_id,
+                include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_SUBJECT),
+            }),
+        );
     } else {
         res.status(400).json({ error: `Missing ${missingRequestBodyFields?.join(",")}` });
     }

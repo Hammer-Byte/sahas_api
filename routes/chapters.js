@@ -14,9 +14,16 @@ const {
 const { getMediaByChapterId } = require("../db/media");
 const requires_authority = require("../middlewares/requires_authority");
 const { AUTHORITIES } = require("../constants");
+const { hasRequiredAuthority } = require("../utils");
 const { recordActivity } = require("../libs/activities");
 
 const router = libExpress.Router();
+
+//a chapter is hidden when it, or the subject holding it, is inactive and the user can't read hidden ones
+function isChapterHidden({ chapter, subject, authorities }) {
+    if (chapter && !chapter.active && !hasRequiredAuthority(authorities, AUTHORITIES.READ_HIDDEN_CHAPTER)) return true;
+    return !!subject && !subject.active && !hasRequiredAuthority(authorities, AUTHORITIES.READ_HIDDEN_SUBJECT);
+}
 
 // //tested
 
@@ -35,6 +42,12 @@ router.get("/:id/media", requires_authority(AUTHORITIES.READ_CHAPTERS_MEDIA), as
         getMediaByChapterId({ chapter_id: req.params.id }),
         getChapterById({ id: req.params.id }),
     ]);
+
+    const subject = await getSubjectById({ id: chapter?.subject_id });
+    if (isChapterHidden({ chapter, subject, authorities: req.user?.authorities })) {
+        return res.status(403).json({ error: "Chapter Is Not Active" });
+    }
+
     await recordActivity({ user_id: req.user?.id, key: "VIEW_MEDIA", values: { chapter: chapter?.title } });
     res.status(200).json(media);
 });
@@ -58,6 +71,10 @@ router.get("/test", requires_authority(AUTHORITIES.READ_CHAPTERS_TEST), async (r
     try {
         for (const chapterId of chapters) {
             const chapter = await getChapterById({ id: chapterId });
+
+            if (isChapterHidden({ chapter, subject, authorities: req.user?.authorities })) {
+                return res.status(403).json({ error: `Chapter ${chapterId} Is Not Active` });
+            }
 
             if (!chapter?.test_questions_pool) {
                 return res.status(400).json({ error: `Missing Test Questions Pool For Chapter ${chapterId}` });
@@ -94,6 +111,9 @@ router.get("/:id", requires_authority(AUTHORITIES.READ_CHAPTERS), async (req, re
 
     const chapter = await getChapterById({ id: req.params.id });
     chapter.subject = await getSubjectById({ id: chapter?.subject_id });
+    if (isChapterHidden({ chapter, subject: chapter.subject, authorities: req.user?.authorities })) {
+        return res.status(403).json({ error: "Chapter Is Not Active" });
+    }
 
     await recordActivity({ user_id: req.user?.id, key: "READ_CHAPTER", values: { chapter: chapter?.title } });
 
@@ -141,7 +161,10 @@ router.post(
         next();
     },
     async (req, res) => {
-        const chapterId = await addChapter(req.body);
+        const canSetActive = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_CHAPTER_ACTIVE);
+        const active = canSetActive ? !!req.body.active : false;
+
+        const chapterId = await addChapter({ ...req.body, active });
         const chapter = await getChapterById({ id: chapterId });
         await recordActivity({ user_id: req.user?.id, key: "ADD_CHAPTER", values: { chapter: chapter?.title || req.body.title } });
         res.status(201).json(chapter);
@@ -162,7 +185,15 @@ router.patch(
         next();
     },
     async (req, res) => {
-        await updateChapterById(req.body);
+        const existing = await getChapterById({ id: req.body.id });
+        if (!existing) {
+            return res.status(400).json({ error: "Chapter Not Exist" });
+        }
+
+        const canSetActive = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_CHAPTER_ACTIVE);
+        const active = canSetActive && req.body.active != null ? !!req.body.active : !!existing.active;
+
+        await updateChapterById({ ...req.body, active });
         const chapter = await getChapterById({ id: req.body.id });
         await recordActivity({ user_id: req.user?.id, key: "UPDATE_CHAPTER", values: { chapter: chapter?.title } });
         res.status(200).json(chapter);

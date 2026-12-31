@@ -84,18 +84,18 @@ function startUsageTracking(server) {
     if (usageSocket || process.env.USAGE_TRACKING === "off") return;
 
     try {
-        const origins = process.env.ALLOWED_CORS_ORIGINS ? process.env.ALLOWED_CORS_ORIGINS.split(",") : [];
+        const allowedOrigin = process.env.SOCKET_ALLOWED_CORS_ORIGINS;
         usageSocket = new Server(server, {
             path: "/socket.io/",
             serveClient: false,
             // WebSocket only: long-polling would put repeated requests back on the server.
             transports: ["websocket"],
-            cors: { origin: origins },
+            cors: { origin: allowedOrigin },
             maxHttpBufferSize: 16 * 1024,
             // Browsers always send Origin on a WebSocket; refuse the ones CORS would refuse.
             allowRequest: (request, callback) => {
                 const origin = request.headers.origin;
-                callback(null, !origin || !origins.length || origins.includes(origin));
+                callback(null, !origin || !allowedOrigin || origin === allowedOrigin);
             },
         });
 

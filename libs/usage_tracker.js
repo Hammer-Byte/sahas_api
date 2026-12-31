@@ -118,7 +118,13 @@ function updateActivity(userId, connectionId, message, { device = null, opened_f
     const context =
         message.state === STATES.AWAY
             ? previous?.context
-            : { module: message.module, entity_type: message.entity_type, entity_id: message.entity_id, path: message.path };
+            : {
+                  module: message.module,
+                  entity_type: message.entity_type,
+                  entity_id: message.entity_id,
+                  chapter_ids: message.chapter_ids,
+                  path: message.path,
+              };
 
     // Watched parts belong to the item that was open when they were played.
     const progressContext = previous?.context || context;

@@ -2,6 +2,7 @@ const { executeSQLQueryParameterized, withTransaction } = require("../libs/db");
 const { logger } = require("sahas_utils");
 const { formatAppDateTime } = require("../utils");
 const { mergeRanges, coveredLength } = require("../libs/usage_rules");
+const { USAGE_MAX_SITTINGS } = require("../constants");
 const { getUserActivitiesByUserIdBetween } = require("./user_activities");
 
 function getUserIdByActiveToken(token) {
@@ -38,6 +39,25 @@ function getPageDetails(execute, path) {
     ).then((rows) => rows[0] || null);
 }
 
+// The subject and chapters of a self test, so its history says which test it was.
+function getSelfTestDetails(execute, subjectId, chapterIds = []) {
+    const chapters = chapterIds.length
+        ? `(SELECT GROUP_CONCAT(title ORDER BY view_index, id SEPARATOR ', ') FROM SUBJECT_CHAPTERS
+            WHERE subject_id = ? AND id IN (${chapterIds.map(() => "?").join(",")}))`
+        : "NULL";
+
+    return execute(`SELECT title AS subject_title, ${chapters} AS chapter_title FROM SUBJECTS WHERE id = ?`, [
+        ...(chapterIds.length ? [subjectId, ...chapterIds] : []),
+        subjectId,
+    ]).then((rows) => (rows[0] ? { ...rows[0], chapter_title: rows[0].chapter_title?.slice(0, 128) } : null));
+}
+
+function getContextDetails(execute, context) {
+    if (context.entity_type === "MEDIA") return getMediaDetails(execute, context.entity_id);
+    if (context.entity_type === "SELF_TEST") return getSelfTestDetails(execute, context.entity_id, context.chapter_ids);
+    return getPageDetails(execute, context.path);
+}
+
 // Creates or extends one session row and adds the same seconds to the daily totals.
 function saveSegment({ session_id, user_id, context, device, opened_from, started_at, ended_at, days }) {
     const sum = (key) => days.reduce((total, day) => total + day[key], 0);
@@ -45,8 +65,7 @@ function saveSegment({ session_id, user_id, context, device, opened_from, starte
     return withTransaction(async (execute) => {
         let id = session_id;
         if (!id) {
-            const details =
-                context.entity_type === "MEDIA" ? await getMediaDetails(execute, context.entity_id) : await getPageDetails(execute, context.path);
+            const details = await getContextDetails(execute, context);
             const result = await execute(
                 `INSERT INTO USAGE_SESSIONS
                     (user_id, module, entity_type, entity_id, title, chapter_title, subject_title, path, device, opened_from,
@@ -212,6 +231,41 @@ function getSessionsCount({ user_id, from, to }) {
         });
 }
 
+// A self test sitting is time on the question screen, not on choosing a test or reading its result.
+const SELF_TEST_SITTING = "module = 'SELF_TEST' AND path LIKE '%/appear'";
+
+// Every video, audio, PDF and self test sitting with its start and end time, newest first.
+function getSittings({ user_id, from, to }) {
+    return executeSQLQueryParameterized(
+        `SELECT id, module, entity_type, entity_id, title, chapter_title, subject_title, path, opened_from,
+                active_sec, watch_sec, idle_sec, started_at, ended_at
+         FROM USAGE_SESSIONS
+         WHERE user_id = ? AND started_at >= ? AND started_at <= ?
+               AND (module IN ('VIDEO_LECTURE', 'AUDIO', 'PDF') OR (${SELF_TEST_SITTING}))
+         ORDER BY started_at DESC, id DESC
+         LIMIT ${Number(USAGE_MAX_SITTINGS)}`,
+        [user_id, `${from} 00:00:00`, `${to} 23:59:59`],
+    ).catch((error) => {
+        logger.error(`getSittings: ${error}`);
+        return [];
+    });
+}
+
+// Counted in the database, so it stays right when the sitting list is cut off.
+function getSelfTestTotals({ user_id, from, to }) {
+    return executeSQLQueryParameterized(
+        `SELECT COUNT(*) AS sittings, CAST(COALESCE(SUM(active_sec), 0) AS UNSIGNED) AS active_sec
+         FROM USAGE_SESSIONS
+         WHERE user_id = ? AND started_at >= ? AND started_at <= ? AND ${SELF_TEST_SITTING}`,
+        [user_id, `${from} 00:00:00`, `${to} 23:59:59`],
+    )
+        .then((rows) => rows[0])
+        .catch((error) => {
+            logger.error(`getSelfTestTotals: ${error}`);
+            return { sittings: 0, active_sec: 0 };
+        });
+}
+
 // Which users an overview covers: everyone, one batch, one role, or both.
 function audience({ batch_id, role_id }, column) {
     const where = [];
@@ -301,6 +355,8 @@ module.exports = {
     getMediaTotals,
     getSessions,
     getSessionsCount,
+    getSittings,
+    getSelfTestTotals,
     getOverview,
     getOverviewCount,
     getModuleUsage,

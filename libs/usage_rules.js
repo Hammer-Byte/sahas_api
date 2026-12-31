@@ -1,9 +1,10 @@
 // Pure rules for usage tracking: no database, socket or clock in here.
 const { APP_TZ_OFFSET_MINUTES, formatAppDateTime } = require("../utils");
-const { USAGE_MAX_RANGES } = require("../constants");
+const { USAGE_MAX_RANGES, USAGE_MAX_CHAPTERS } = require("../constants");
 
 const STATES = { WATCHING: "WATCHING", ACTIVE: "ACTIVE", IDLE: "IDLE", AWAY: "AWAY" };
-const ENTITY_TYPES = ["MEDIA"];
+// MEDIA: a video, audio or PDF. SELF_TEST: a self test, identified by its subject and chapters.
+const ENTITY_TYPES = ["MEDIA", "SELF_TEST"];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const OFFSET_MS = APP_TZ_OFFSET_MINUTES * 60 * 1000;
@@ -37,9 +38,18 @@ function parseActivityMessage(message) {
         entity_type,
         entity_id,
         path: String(message.path || "").slice(0, 128),
+        ...(entity_type === "SELF_TEST" && { chapter_ids: parseIds(message.chapter_ids) }),
         ranges: parseRanges(message.ranges),
         ...parseMediaNumbers(message),
     };
+}
+
+function parseIds(ids) {
+    if (!Array.isArray(ids)) return [];
+    return ids
+        .slice(0, USAGE_MAX_CHAPTERS)
+        .map(Number)
+        .filter((id) => Number.isInteger(id) && id > 0);
 }
 
 function parseMediaNumbers(message) {

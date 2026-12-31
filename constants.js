@@ -36,6 +36,8 @@ module.exports = {
     USAGE_RATE_LIMIT: 60, // messages per window per connection
     USAGE_PAGE_SIZE: 20,
     USAGE_MAX_PAGE_SIZE: 100,
+    USAGE_MAX_CHAPTERS: 50, // chapters one self test may name
+    USAGE_MAX_SITTINGS: 1000, // video, audio, PDF and self test sittings listed in one report
     USAGE_MAX_RANGE_DAYS: 366, // longest date range one report may cover
 
     PAYMENT_RESULT_API_PATH: "api/payment-gateway-payload-results",

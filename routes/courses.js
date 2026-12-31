@@ -46,7 +46,7 @@ router.post(
     },
     async (req, res) => {
         const canSetActive = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_COURSE_ACTIVE);
-        const active = canSetActive ? !!req.body.active : false;
+        const active = canSetActive && req.body.active != null ? !!req.body.active : true;
 
         const courseId = await addCourse({ ...req.body, active });
 
@@ -59,7 +59,10 @@ router.post(
                 await addBundledCourse({ course_id: courseId, bundled_course_id: bundledCourse?.id });
             }
 
-            course.bundledCourses = await getBundledCoursesByCourseId({ course_id: courseId });
+            course.bundledCourses = await getBundledCoursesByCourseId({
+                course_id: courseId,
+                include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_COURSE),
+            });
         }
 
         await recordActivity({ user_id: req.user?.id, key: "ADD_COURSE", values: { course: course?.title || req.body.title } });
@@ -194,18 +197,26 @@ router.patch(
 
         await updateCourseById({ ...course, active });
 
+        //hidden courses are not sent to this user, so keep the ones already in the bundle
+        const canReadHidden = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_COURSE);
+        if (!!course.is_bundle && !canReadHidden) {
+            const existingBundled = (await getBundledCoursesByCourseId({ course_id: course.id })) || [];
+            const hidden = existingBundled.filter(({ active }) => !active);
+            course.bundledCourses = [...(course.bundledCourses || []).filter(({ id }) => !hidden.some((item) => item.id === id)), ...hidden];
+        }
+
         await removeBundledCoursesByCourseId({ course_id: course.id });
         if (!!course.is_bundle && course?.bundledCourses?.length > 0) {
             for (const bundledCourse of course?.bundledCourses) {
                 await addBundledCourse({ course_id: course?.id, bundled_course_id: bundledCourse?.id });
             }
 
-            course.bundledCourses = await getBundledCoursesByCourseId({ course_id: course?.id });
+            course.bundledCourses = await getBundledCoursesByCourseId({ course_id: course?.id, include_inactive: canReadHidden });
         }
 
         const updated = await getCourseById({ id: course.id });
         if (updated?.is_bundle) {
-            updated.bundledCourses = course.bundledCourses || (await getBundledCoursesByCourseId({ course_id: course.id }));
+            updated.bundledCourses = course.bundledCourses || (await getBundledCoursesByCourseId({ course_id: course.id, include_inactive: canReadHidden }));
         }
 
         await recordActivity({ user_id: req.user?.id, key: "UPDATE_COURSE", values: { course: updated?.title || course?.title } });
@@ -235,7 +246,7 @@ router.get("/:id", requires_authority(AUTHORITIES.READ_COURSE), async (req, res)
             include_inactive: hasRequiredAuthority(req.user?.authorities || [], AUTHORITIES.READ_HIDDEN_SUBJECT),
         });
 
-        if (course?.is_bundle) course.bundledCourses = await getBundledCoursesByCourseId({ course_id: course.id });
+        if (course?.is_bundle) course.bundledCourses = await getBundledCoursesByCourseId({ course_id: course.id, include_inactive: canReadHidden });
 
         course.carousel = await getCourseCarouselByCourseId({ course_id: course?.id });
 

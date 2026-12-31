@@ -2,7 +2,7 @@ const { executeSQLQueryParameterized } = require("../libs/db");
 const { logger } = require("sahas_utils");
 
 //freeze
-function addSubject({ title, background_color = null, test_timer_minutes = null, test_size = null, active = false }) {
+function addSubject({ title, background_color = null, test_timer_minutes = null, test_size = null, active = true }) {
     return executeSQLQueryParameterized(`INSERT INTO SUBJECTS(title,background_color,test_timer_minutes,test_size,active) VALUES(?,?,?,?,?)`, [
         title,
         background_color,
@@ -27,8 +27,9 @@ function updateSubjectById({ id, title, background_color = null, test_timer_minu
 }
 
 //freeze
-function getAllSubjects() {
-    return executeSQLQueryParameterized(`SELECT * FROM SUBJECTS `).catch((error) => logger.error(`getAllSubjects: ${error}`));
+function getAllSubjects({ include_inactive = true } = {}) {
+    const activeClause = include_inactive ? "" : " WHERE active = TRUE";
+    return executeSQLQueryParameterized(`SELECT * FROM SUBJECTS${activeClause}`).catch((error) => logger.error(`getAllSubjects: ${error}`));
 }
 
 //freeze

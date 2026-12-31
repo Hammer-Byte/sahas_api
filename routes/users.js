@@ -457,7 +457,12 @@ router.get("/:id/courses", requires_authority(AUTHORITIES.READ_USER_ENROLLMENT_C
         return res.status(400).json({ error: "Missing User Id" });
     }
 
-    return res.status(200).json(await getEnrollmentCoursesByUserId({ user_id: req.params.id }));
+    return res.status(200).json(
+        await getEnrollmentCoursesByUserId({
+            user_id: req.params.id,
+            include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_COURSE),
+        }),
+    );
 });
 
 //tested
@@ -466,7 +471,10 @@ router.get("/:id/chapters-test-catalogue", requires_authority(AUTHORITIES.READ_U
         return res.status(400).json({ error: "Missing User Id" });
     }
 
-    const courses = await getEnrollmentCoursesByUserId({ user_id: req.params.id });
+    const courses = await getEnrollmentCoursesByUserId({
+        user_id: req.params.id,
+        include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_COURSE),
+    });
 
     for (const course of courses) {
         course.subjects = await getCourseSubjectsByCourseId({

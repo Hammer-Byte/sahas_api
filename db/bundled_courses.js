@@ -16,9 +16,10 @@ function removeBundledCoursesByCourseId({ course_id }) {
     });
 }
 
-function getBundledCoursesByCourseId({ course_id }) {
+function getBundledCoursesByCourseId({ course_id, include_inactive = true }) {
+    const activeClause = include_inactive ? "" : " AND COURSES.active = TRUE";
     return executeSQLQueryParameterized(
-        "SELECT COURSES.* FROM BUNDLED_COURSES LEFT JOIN COURSES ON BUNDLED_COURSES.bundled_course_id=COURSES.id  WHERE BUNDLED_COURSES.course_id=?",
+        `SELECT COURSES.* FROM BUNDLED_COURSES LEFT JOIN COURSES ON BUNDLED_COURSES.bundled_course_id=COURSES.id  WHERE BUNDLED_COURSES.course_id=?${activeClause}`,
         [course_id]
     ).catch((error) => {
         logger.error(`getBundledCoursesByCourseId: ${error}`);

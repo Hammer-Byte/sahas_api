@@ -15,6 +15,8 @@ const {
     getMediaTotals,
     getSessions,
     getSessionsCount,
+    getSittings,
+    getSelfTestTotals,
     getOverview,
     getOverviewCount,
     getModuleUsage,
@@ -82,11 +84,13 @@ router.get("/users/:id/report", async (req, res) => {
     }
 
     const filter = { user_id: userId, ...range };
-    const [days, modules, media, actions] = await Promise.all([
+    const [days, modules, media, actions, sittings, selfTests] = await Promise.all([
         getDailyTotals(filter),
         getModuleTotals(filter),
         getMediaTotals(filter),
         getActions(filter),
+        getSittings(filter),
+        getSelfTestTotals(filter),
     ]);
 
     const videos = media.map((item) => ({ ...item, covered_percent: coveredPercent(item.covered_length, item.total_length) }));
@@ -94,6 +98,7 @@ router.get("/users/:id/report", async (req, res) => {
     const watched = videos.filter((item) => item.module === "VIDEO_LECTURE");
     // PDF time includes PDFs opened in a pop-up, which have no media id and so are not in the list.
     const pdfTime = modules.find((item) => item.module === "PDF");
+    const playedTime = (module) => Number(modules.find((item) => item.module === module)?.watch_sec || 0);
 
     res.status(200).json({
         user: { id: user.id, full_name: user.full_name },
@@ -107,10 +112,15 @@ router.get("/users/:id/report", async (req, res) => {
             videos_completed: watched.filter((item) => item.covered_percent >= USAGE_COMPLETED_PERCENT).length,
             pdfs_opened: videos.filter((item) => item.module === "PDF").length,
             pdf_sec: Number(pdfTime?.active_sec || 0),
+            video_sec: playedTime("VIDEO_LECTURE"),
+            audio_sec: playedTime("AUDIO"),
+            self_test_sec: Number(selfTests.active_sec),
+            self_tests: Number(selfTests.sittings),
         },
         days,
         modules,
         media: videos,
+        sittings,
         actions,
     });
 });

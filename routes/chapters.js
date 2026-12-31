@@ -162,7 +162,7 @@ router.post(
     },
     async (req, res) => {
         const canSetActive = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_CHAPTER_ACTIVE);
-        const active = canSetActive ? !!req.body.active : false;
+        const active = canSetActive && req.body.active != null ? !!req.body.active : true;
 
         const chapterId = await addChapter({ ...req.body, active });
         const chapter = await getChapterById({ id: chapterId });

@@ -791,7 +791,7 @@ async function generateDBTables() {
             validity INT NOT NULL DEFAULT 365,
             view_index INT NOT NULL DEFAULT 0,
             is_bundle BOOLEAN NOT NULL DEFAULT FALSE,
-            active BOOLEAN NOT NULL DEFAULT FALSE,
+            active BOOLEAN NOT NULL DEFAULT TRUE,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             UNIQUE KEY unique_category_title (category_id, title)
         )`,
@@ -913,7 +913,7 @@ async function generateDBTables() {
             background_color VARCHAR(32) DEFAULT NULL,
             test_timer_minutes INT DEFAULT NULL,
             test_size INT DEFAULT NULL,
-            active BOOLEAN NOT NULL DEFAULT FALSE,
+            active BOOLEAN NOT NULL DEFAULT TRUE,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         )`,
         `CREATE TABLE IF NOT EXISTS COURSE_SUBJECTS(
@@ -932,7 +932,7 @@ async function generateDBTables() {
             test_attainable BOOL DEFAULT FALSE,
             test_questions_pool VARCHAR(128) NULL UNIQUE,
             view_index INT NOT NULL DEFAULT 0,
-            active BOOLEAN NOT NULL DEFAULT FALSE,
+            active BOOLEAN NOT NULL DEFAULT TRUE,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             UNIQUE KEY unique_subject_title (subject_id, title)
         )`,

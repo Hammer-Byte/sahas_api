@@ -113,7 +113,10 @@ router.get("/:id/courses", requires_authority(AUTHORITIES.READ_COURSE_BY_CATEGOR
     });
 
     for (const course of courses) {
-        if (course?.is_bundle) course.bundledCourses = await getBundledCoursesByCourseId({ course_id: course.id });
+        if (course?.is_bundle) course.bundledCourses = await getBundledCoursesByCourseId({
+            course_id: course.id,
+            include_inactive: hasRequiredAuthority(req.user?.authorities || [], AUTHORITIES.READ_HIDDEN_COURSE),
+        });
     }
 
     res.status(200).json(courses);

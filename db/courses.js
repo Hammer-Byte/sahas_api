@@ -31,7 +31,7 @@ function addCourse({
     whatsapp_group = null,
     view_index,
     is_bundle = false,
-    active = false,
+    active = true,
 }) {
     return executeSQLQueryParameterized(
         `INSERT INTO COURSES(category_id, title, description, image, fees, whatsapp_group, view_index, is_bundle, active) VALUES(?,?,?,?,?,?,?,?,?)`,

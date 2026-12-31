@@ -41,8 +41,12 @@ router.patch("/", requires_authority(AUTHORITIES.UPDATE_SUBJECTS), async (req, r
 
 //tested
 router.get("/", requires_authority(AUTHORITIES.READ_SUBJECTS), async (req, res) => {
-    //provide all the subjects
-    res.status(200).json(await getAllSubjects());
+    //provide all the subjects, hidden ones only to users who can read them
+    res.status(200).json(
+        await getAllSubjects({
+            include_inactive: hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_SUBJECT),
+        }),
+    );
 });
 
 //tested
@@ -51,7 +55,11 @@ router.get("/:id", requires_authority(AUTHORITIES.READ_SUBJECTS), async (req, re
         return res.status(400).json({ error: "Missing Subject id" });
     }
     //provide subject
-    res.status(200).json(await getSubjectById({ id: req.params.id }));
+    const subject = await getSubjectById({ id: req.params.id });
+    if (subject && !subject.active && !hasRequiredAuthority(req.user?.authorities, AUTHORITIES.READ_HIDDEN_SUBJECT)) {
+        return res.status(403).json({ error: "Subject Is Not Active" });
+    }
+    res.status(200).json(subject);
 });
 
 //tested
@@ -98,7 +106,7 @@ router.post(
     },
     async (req, res) => {
         const canSetActive = hasRequiredAuthority(req.user?.authorities, AUTHORITIES.UPDATE_SUBJECT_ACTIVE);
-        const active = canSetActive ? !!req.body.active : false;
+        const active = canSetActive && req.body.active != null ? !!req.body.active : true;
 
         const subjectId = await addSubject({ ...req.body, active });
         const courseSubjectId = await addCourseSubject({

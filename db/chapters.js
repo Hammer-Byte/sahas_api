@@ -24,7 +24,7 @@ function getTestAttainableChaptersBySubjectId({ subject_id, include_inactive = t
 }
 
 //freeze
-function addChapter({ title, subject_id, type, test_attainable = false, test_questions_pool = null, view_index = 0, active = false }) {
+function addChapter({ title, subject_id, type, test_attainable = false, test_questions_pool = null, view_index = 0, active = true }) {
     return executeSQLQueryParameterized(
         `INSERT INTO SUBJECT_CHAPTERS(title,subject_id,type,test_attainable,test_questions_pool,view_index,active) VALUES(?,?,?,?,?,?,?)`,
         [title, subject_id, type, test_attainable, test_questions_pool, view_index, active],
